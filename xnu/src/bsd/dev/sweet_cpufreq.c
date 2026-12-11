@@ -1168,3 +1168,17 @@ sweet_cpufreq_init(void)
 	sweet_thermal_start();  /* 0960: TSENS sampling, bsd/dev/sweet_thermal.c */
 }
 #endif /* ARM64_BOARD_CONFIG_SWEET */
+
+/* 1999 (CowiOS cowpower): kern.sweet_gov_framehold's effect from inside the kernel. */
+int cow_set_framehold(int value);
+int
+cow_set_framehold(int value)
+{
+	if (value < 0 || value > 100) {
+		return EINVAL;
+	}
+	cf_framehold = value;
+	cf_frame_until = 0;
+	printf("SWEET GOV: frame hold %d %% of top for 300 ms after each SwapEnd (cowpower)\n", value);
+	return 0;
+}

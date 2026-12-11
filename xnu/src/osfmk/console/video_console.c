@@ -1230,6 +1230,14 @@ gc_update_color(int color, boolean_t fore)
 void
 vcputc_options(char c, __unused bool poll)
 {
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+	{
+		extern int cow_splash_hold(void);     /* osfmk/console/cow_splash.c (1999) */
+		if (cow_splash_hold() && !panic_active()) {
+			return;
+		}
+	}
+#endif
 	if (gc_initialized && gc_enabled) {
 		VCPUTC_LOCK_LOCK();
 		if (gc_enabled) {

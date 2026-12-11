@@ -4849,3 +4849,39 @@ sysctl_sweet_gpuhang_dump SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpuhang_dump, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0,
     sysctl_sweet_gpuhang_dump, "I", "redfin 1161: 1 = klog CP state, ring and IB1 dwords at every GPU recovery");
 #endif /* ARM64_BOARD_CONFIG_SWEET */
+
+/* 1999 (CowiOS cowpower): kern.sweet_gpu_dcvs's effect from inside the kernel (kernel_sysctlbyname refused it). */
+int cow_set_gpu_dcvs(int value);
+int
+cow_set_gpu_dcvs(int value)
+{
+	if (value < 0 || value > 7) {
+		return EINVAL;
+	}
+#if A6_GPU_ID == 618
+	if (value & 1) {
+		return ENOTSUP;
+	}
+#endif
+	if ((value & 1) && !dcvs_thread_up) {
+		thread_t th;
+		if (kernel_thread_start(dcvs_thread, NULL, &th) != KERN_SUCCESS) {
+			return ENOMEM;
+		}
+		thread_deallocate(th);
+		dcvs_thread_up = true;
+	}
+	lck_mtx_lock(&sweet_gpu_lock);
+	if (!gpu_boot_lvl) {
+		gpu_boot_lvl = gpu.perf_level ? gpu.perf_level : 1;
+	}
+	dcvs_on = value;
+	if (!(value & 1)) {
+		dcvs_fixed_locked();
+	}
+	lck_mtx_unlock(&sweet_gpu_lock);
+	thread_wakeup((event_t)&dcvs_chan);
+	printf("SWEET GPU: dcvs %d (cowpower; floor %d MHz, level now %u = %u MHz)\n", value, dcvs_floor_mhz,
+	    gpu.perf_level, a6_level_khz(gpu.perf_level) / 1000);
+	return 0;
+}

@@ -3109,3 +3109,7 @@ sweet_ufs_rootdev(dev_t *dev)
 	return 0;
 }
 #endif /* ARM64_BOARD_CONFIG_SWEET */
+
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+#include "cow_slot.inc"	/* 1999 local: mark the booted A/B slot successful (cowslot) */
+#endif

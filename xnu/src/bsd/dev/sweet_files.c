@@ -49,6 +49,7 @@
 extern int sweet_vfs_mkdir(const char *path, int mode);
 extern int sweet_vfs_symlink(const char *target, const char *link);
 extern int sweet_vfs_unlink(const char *path);
+extern int sweet_vfs_rmdir(const char *path);
 extern kern_return_t thread_terminate(thread_t);
 void sweet_files_start(void);
 void sweet_files_cmd(const char *s, const char *end);
@@ -385,6 +386,9 @@ sf_handle(socket_t so)
 		err = sweet_vfs_symlink(arg1, arg2);
 	} else if (!strcmp(line, "RM")) {
 		err = sweet_vfs_unlink(arg1);
+		if (err == EPERM || err == EISDIR) {
+			err = sweet_vfs_rmdir(arg1);	/* 1999: an empty directory */
+		}
 	} else if (!strcmp(line, "CHMOD") && arg2) {
 		err = sf_setattr(arg1, (int)strtoul(arg2, NULL, 8), false);
 	} else {

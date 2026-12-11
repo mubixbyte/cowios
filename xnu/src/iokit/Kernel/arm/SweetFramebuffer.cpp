@@ -1114,6 +1114,8 @@ sweet_wk_forced(AppleCLCD *fb)
 	IOLog("SWEET FB: wakefix (1264): p disp on while iOS's display is off (%u ms, pid %d): power key in 1.5 s unless iOS wakes\n",
 	    ios_ms, ios_pid);
 }
+#define COW_BL_VISIBLE  0x20u		/* 1187: below this the panel looks black */
+static uint32_t cow_bl_last_good;
 
 void
 AppleCLCD::sleepBlankSend(bool off)
@@ -1201,6 +1203,15 @@ AppleCLCD::blLoop(void *arg)
 		if (slp != fb->fSlpHave && fb->fBlFails < 3) {
 			fb->sleepBlankSend(slp);
 			IODelay(16000);
+			if (!slp && want < COW_BL_VISIBLE) {
+				/* 1187 (CowiOS): the level stored while blanked is CoreBrightness's backlight 0 (or none yet
+				 * after a cold boot): wake with the last visible level, else a middle one, not a black panel */
+				want = cow_bl_last_good ? cow_bl_last_good : 0x200u;
+				IOLockLock(fb->fBlLock);
+				fb->fBlWant = want;
+				IOLockUnlock(fb->fBlLock);
+				IOLog("SWEET FB sleep-blank: wake level %#x (1187)\n", want);
+			}
 		}
 		if (fb->fSlpHave || want == fb->fBlHave || fb->fBlFails >= 3) {
 			continue;               /* 1186: blanked: the level is only stored */
@@ -1215,6 +1226,9 @@ AppleCLCD::blLoop(void *arg)
 		if (ok) {
 			fb->fBlHave = want;
 			fb->fBlFails = 0;
+			if (want >= COW_BL_VISIBLE) {
+				cow_bl_last_good = want;     /* 1187 */
+			}
 		} else if (++fb->fBlFails >= 3) {
 			IOLog("SWEET BL: three DSI commands without CMD_DMA_DONE: brightness off for this boot\n");
 		}

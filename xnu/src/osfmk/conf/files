@@ -333,6 +333,7 @@ osfmk/kern/kern_perfmon.c optional config_perfmon
 
 osfmk/console/serial_general.c	standard
 osfmk/console/serial_console.c	optional	serial_console
+osfmk/console/cow_splash.c	standard
 osfmk/console/video_scroll.c	optional	video_console
 osfmk/console/video_console.c	optional	video_console
 

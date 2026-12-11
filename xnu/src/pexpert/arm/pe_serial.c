@@ -747,6 +747,12 @@ fbcon_init(void)
 	fbcon_cols = fbcon_width / (8 * FBCON_SCALE);
 	fbcon_rows = fbcon_height / (16 * FBCON_SCALE);
 	fbcon_col = fbcon_row = 0;
+	{
+		extern int cow_splash_hold(void);
+		if (cow_splash_hold()) {
+			return;	/* keep the shim's CowiOS picture */
+		}
+	}
 	for (uint32_t r = 0; r < fbcon_rows; r++) {
 		fbcon_clear_row(r);
 	}
@@ -761,6 +767,11 @@ fbcon_transmit_ready(void)
 static void
 fbcon_transmit_data(uint8_t c)
 {
+	extern int cow_splash_hold(void);	/* osfmk/console/cow_splash.c (1999): no boot text, a panic still draws */
+	extern unsigned panic_active(void);
+	if (cow_splash_hold() && !panic_active()) {
+		return;
+	}
 	if (c == '\r') {
 		fbcon_col = 0;
 		return;

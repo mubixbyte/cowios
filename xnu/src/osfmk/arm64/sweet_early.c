@@ -93,6 +93,9 @@ sweet_early_mark(unsigned int stage, const char *label)
 	if (early_disabled || stage > 20) {
 		return;
 	}
+	/* CowiOS (1999): no early-boot stage text or stage bar over the splash; panics still print */
+	(void)label;
+#if 0
 	uint32_t color = 0xff00ff00u | ((stage & 7u) * 32u << 16);
 	for (unsigned int y = EARLY_HEIGHT - 32; y < EARLY_HEIGHT; y++) {
 		for (unsigned int x = stage * 48; x < (stage + 1) * 48; x++) {
@@ -108,6 +111,7 @@ sweet_early_mark(unsigned int stage, const char *label)
 	sweet_early_string(": ");
 	sweet_early_string(label);
 	sweet_early_putc('\n');
+#endif
 }
 
 void
