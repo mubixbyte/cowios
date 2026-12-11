@@ -152,151 +152,84 @@ cow_draw_spinner(uint64_t ms)
 
 
 /*
- * CowiOS boot animation (runs in this thread, in parallel with the boot: nothing waits for it).
- * A: ABL's Google screen (left in the framebuffer by the shim) goes under frosted glass (blur) and fades out.
- * B: our screen unfolds from a vertical seam in the middle and comes from blurred to sharp while it brightens.
- * Integer maths only; the blurred copies are made once; frames touch only the logo boxes.
+ * CowiOS boot transition (this thread, in parallel with the boot: nothing waits for it).
+ * ABL's Google screen fades out, then ours fades in (smoothstep), drawn through a write-combining mapping from copies
+ * in RAM, every 8 ms (as smooth as the panel's refresh allows).
  */
 #include <kern/kalloc.h>
-#define COW_A_END       380
-#define COW_B_BEGIN     240
-#define COW_B_END       1060
-#define COW_DS          4
+#define COW_A_END       320     /* Google out */
+#define COW_B_BEGIN     260
+#define COW_B_END       820     /* ours in */
+extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
 
-static uint32_t *cow_snap, cow_sw, cow_sh, cow_sx0, cow_sy0, cow_sx1, cow_sy1;
-static uint32_t *cow_logo_blur, *cow_pb_blur;
+static uint32_t *cow_snap, cow_sx0, cow_sy0, cow_sw, cow_sh;    /* ABL's picture box, full resolution */
 static int cow_a_cleared;
 
 static inline uint32_t
-cow_mix(uint32_t a, uint32_t b, uint32_t f)     /* a*(256-f) + b*f */
+cow_scale(uint32_t p, uint32_t f)       /* f 0..256 */
 {
-	uint32_t g = 256 - f;
-	return 0xff000000u | (((((a >> 16) & 0xff) * g + ((b >> 16) & 0xff) * f) >> 8) << 16) |
-	       (((((a >> 8) & 0xff) * g + ((b >> 8) & 0xff) * f) >> 8) << 8) | (((a & 0xff) * g + (b & 0xff) * f) >> 8);
+	return 0xff000000u | (((((p >> 16) & 0xff) * f) >> 8) << 16) | (((((p >> 8) & 0xff) * f) >> 8) << 8) |
+	       (((p & 0xff) * f) >> 8);
 }
 
-static uint32_t *
-cow_box_blur(const uint32_t *src, uint32_t w, uint32_t h, int r)
+static uint32_t
+cow_smooth(uint32_t t, uint32_t a, uint32_t b)  /* 0..256, smoothstep over [a, b] */
 {
-	vm_size_t sz = (vm_size_t)w * h * 4;
-	uint32_t *tmp = kalloc_data(sz, Z_WAITOK), *dst = kalloc_data(sz, Z_WAITOK);
-	if (tmp == NULL || dst == NULL) {
-		if (tmp) kfree_data(tmp, sz);
-		if (dst) kfree_data(dst, sz);
-		return NULL;
+	if (t <= a) {
+		return 0;
 	}
-	for (int pass = 0; pass < 2; pass++) {
-		const uint32_t *in = pass ? tmp : src;
-		uint32_t *out = pass ? dst : tmp;
-		for (uint32_t y = 0; y < h; y++) {
-			for (uint32_t x = 0; x < w; x++) {
-				uint32_t sr = 0, sg = 0, sb = 0, n = 0;
-				for (int k = -r; k <= r; k++) {
-					int xx = pass ? (int)x : (int)x + k, yy = pass ? (int)y + k : (int)y;
-					if (xx < 0 || yy < 0 || xx >= (int)w || yy >= (int)h) {
-						continue;
-					}
-					uint32_t p = in[yy * w + xx];
-					sr += (p >> 16) & 0xff; sg += (p >> 8) & 0xff; sb += p & 0xff; n++;
-				}
-				out[y * w + x] = 0xff000000u | ((sr / n) << 16) | ((sg / n) << 8) | (sb / n);
-			}
-		}
+	if (t >= b) {
+		return 256;
 	}
-	kfree_data(tmp, sz);
-	return dst;
+	uint64_t x = (uint64_t)(t - a) * 1024 / (b - a);
+	return (uint32_t)((x * x * (3 * 1024 - 2 * x)) >> 22);
 }
 
 static void
 cow_anim_prepare(void)
 {
-	cow_sw = cow_w / COW_DS; cow_sh = cow_h / COW_DS;
+	/* the box of ABL's picture: a coarse scan, then a full-resolution copy of it into RAM */
+	uint32_t x0 = cow_w, y0 = cow_h, x1 = 0, y1 = 0;
+	for (uint32_t y = 0; y < cow_h; y += 4) {
+		for (uint32_t x = 0; x < cow_w; x += 4) {
+			uint32_t p = cow_fb[y * cow_stride + x];
+			if (((p >> 16) & 0xff) + ((p >> 8) & 0xff) + (p & 0xff) > 60) {
+				if (x < x0) x0 = x;
+				if (y < y0) y0 = y;
+				if (x > x1) x1 = x;
+				if (y > y1) y1 = y;
+			}
+		}
+	}
+	if (x1 < x0) {
+		printf("COW SPLASH: no ABL picture to fade\n");
+		return;
+	}
+	x0 = x0 >= 8 ? x0 - 8 : 0; y0 = y0 >= 8 ? y0 - 8 : 0;
+	x1 = x1 + 8 < cow_w ? x1 + 8 : cow_w - 1; y1 = y1 + 8 < cow_h ? y1 + 8 : cow_h - 1;
+	cow_sw = x1 - x0 + 1; cow_sh = y1 - y0 + 1; cow_sx0 = x0; cow_sy0 = y0;
 	cow_snap = kalloc_data((vm_size_t)cow_sw * cow_sh * 4, Z_WAITOK);
-	cow_sx0 = cow_sw; cow_sy0 = cow_sh; cow_sx1 = 0; cow_sy1 = 0;
-	if (cow_snap != NULL) {
-		for (uint32_t y = 0; y < cow_sh; y++) {
-			for (uint32_t x = 0; x < cow_sw; x++) {
-				uint32_t p = cow_fb[(y * COW_DS + COW_DS / 2) * cow_stride + x * COW_DS + COW_DS / 2] | 0xff000000u;
-				cow_snap[y * cow_sw + x] = p;
-				if (((p >> 16) & 0xff) + ((p >> 8) & 0xff) + (p & 0xff) > 60) {
-					if (x < cow_sx0) cow_sx0 = x;
-					if (y < cow_sy0) cow_sy0 = y;
-					if (x > cow_sx1) cow_sx1 = x;
-					if (y > cow_sy1) cow_sy1 = y;
-				}
-			}
-		}
-	}
-	cow_logo_blur = cow_box_blur(cow_logo, COW_LOGO_W, COW_LOGO_H, 9);
-	cow_pb_blur = cow_box_blur(cow_pb, COW_PB_W, COW_PB_H, 5);
-	printf("COW SPLASH: animation ready (ABL picture box %u,%u-%u,%u at 1/%u)\n", cow_sx0, cow_sy0, cow_sx1, cow_sy1, COW_DS);
-}
-
-/* A: frosted fade-out of ABL's picture */
-static void
-cow_anim_a(uint32_t t)
-{
-	if (cow_snap == NULL || cow_sx1 < cow_sx0) {
+	if (cow_snap == NULL) {
 		return;
 	}
-	uint32_t x0 = cow_sx0 > 2 ? cow_sx0 - 2 : 0, y0 = cow_sy0 > 2 ? cow_sy0 - 2 : 0;
-	uint32_t x1 = cow_sx1 + 2 < cow_sw ? cow_sx1 + 2 : cow_sw - 1, y1 = cow_sy1 + 2 < cow_sh ? cow_sy1 + 2 : cow_sh - 1;
-	if (t >= COW_A_END) {
-		if (!cow_a_cleared) {
-			for (uint32_t y = y0 * COW_DS; y < (y1 + 1) * COW_DS; y++) {
-				for (uint32_t x = x0 * COW_DS; x < (x1 + 1) * COW_DS; x++) {
-					cow_fb[y * cow_stride + x] = 0xff000000u;
-				}
-			}
-			cow_a_cleared = 1;
-		}
-		return;
-	}
-	uint32_t fade = 256 - t * 256 / COW_A_END;               /* brightness */
-	uint32_t frost = t >= 150 ? 256 : t * 256 / 150;          /* sharp -> blurred */
-	for (uint32_t y = y0; y <= y1; y++) {
-		for (uint32_t x = x0; x <= x1; x++) {
-			uint32_t sr = 0, sg = 0, sb = 0, n = 0;
-			for (int dy = -1; dy <= 1; dy++) {
-				for (int dx = -1; dx <= 1; dx++) {
-					int xx = (int)x + dx, yy = (int)y + dy;
-					if (xx < 0 || yy < 0 || xx >= (int)cow_sw || yy >= (int)cow_sh) continue;
-					uint32_t p = cow_snap[yy * cow_sw + xx];
-					sr += (p >> 16) & 0xff; sg += (p >> 8) & 0xff; sb += p & 0xff; n++;
-				}
-			}
-			uint32_t blur = 0xff000000u | ((sr / n) << 16) | ((sg / n) << 8) | (sb / n);
-			uint32_t px = cow_mix(cow_mix(cow_snap[y * cow_sw + x], blur, frost), 0xff000000u, 256 - fade);
-			for (uint32_t yy = 0; yy < COW_DS; yy++) {
-				volatile uint32_t *row = cow_fb + (y * COW_DS + yy) * cow_stride + x * COW_DS;
-				for (uint32_t xx = 0; xx < COW_DS; xx++) {
-					row[xx] = px;
-				}
-			}
+	for (uint32_t y = 0; y < cow_sh; y++) {
+		for (uint32_t x = 0; x < cow_sw; x++) {
+			cow_snap[y * cow_sw + x] = cow_fb[(y0 + y) * cow_stride + x0 + x];
 		}
 	}
+	printf("COW SPLASH: transition ready (ABL picture %ux%u at %u,%u)\n", cow_sw, cow_sh, x0, y0);
 }
 
-/* B: one element unfolds from its vertical middle, blurred -> sharp, dark -> bright; u 0..1024 */
 static void
-cow_anim_elem(const uint32_t *sharp, const uint32_t *blur, uint32_t w, uint32_t h, uint32_t x0, uint32_t y0, uint32_t u)
+cow_fade_blit(const uint32_t *src, uint32_t w, uint32_t h, uint32_t x0, uint32_t y0, uint32_t f)
 {
-	uint32_t e = 1024 - (1024 - u) * (1024 - u) / 1024;      /* ease-out */
-	int32_t hw = (int32_t)(e * (w / 2 + 24) / 1024);
-	uint32_t bright = e * 256 / 1024;
-	uint32_t sharpen = u <= 300 ? 0 : (u - 300) * 256 / 724;
 	for (uint32_t y = 0; y < h; y++) {
 		volatile uint32_t *row = cow_fb + (y0 + y) * cow_stride + x0;
-		for (uint32_t x = 0; x < w; x++) {
-			int32_t dx = (int32_t)x - (int32_t)(w / 2);
-			int32_t edge = hw - (dx < 0 ? -dx : dx);
-			if (edge <= 0) {
-				row[x] = 0xff000000u;
-				continue;
-			}
-			uint32_t m = edge >= 24 ? 256 : (uint32_t)edge * 256 / 24;
-			uint32_t p = blur ? cow_mix(blur[y * w + x], sharp[y * w + x], sharpen) : sharp[y * w + x];
-			row[x] = cow_mix(0xff000000u, p, bright * m / 256);
+		const uint32_t *in = src + y * w;
+		if (f >= 256) {
+			for (uint32_t x = 0; x < w; x++) row[x] = in[x];
+		} else {
+			for (uint32_t x = 0; x < w; x++) row[x] = cow_scale(in[x], f);
 		}
 	}
 }
@@ -304,12 +237,28 @@ cow_anim_elem(const uint32_t *sharp, const uint32_t *blur, uint32_t w, uint32_t 
 static void
 cow_anim_frame(uint64_t ms)
 {
-	cow_anim_a((uint32_t)ms);
-	if (ms >= COW_B_BEGIN) {
-		uint32_t u = (uint32_t)((ms - COW_B_BEGIN) * 1024 / (COW_B_END - COW_B_BEGIN));
-		cow_anim_elem(cow_logo, cow_logo_blur, COW_LOGO_W, COW_LOGO_H, COW_LOGO_X, COW_LOGO_Y, u > 1024 ? 1024 : u);
-		uint32_t up = u > 160 ? (u - 160) * 1024 / 864 : 0;    /* the signature follows a little later */
-		cow_anim_elem(cow_pb, cow_pb_blur, COW_PB_W, COW_PB_H, COW_PB_X, COW_PB_Y, up > 1024 ? 1024 : up);
+	uint32_t t = (uint32_t)ms;
+	if (cow_snap != NULL && !cow_a_cleared) {
+		uint32_t out = 256 - cow_smooth(t, 0, COW_A_END);
+		cow_fade_blit(cow_snap, cow_sw, cow_sh, cow_sx0, cow_sy0, out);
+		if (out == 0) {
+			cow_a_cleared = 1;
+		}
+	}
+	if (t >= COW_B_BEGIN) {
+		uint32_t in = cow_smooth(t, COW_B_BEGIN, COW_B_END);
+		cow_fade_blit(cow_logo, COW_LOGO_W, COW_LOGO_H, COW_LOGO_X, COW_LOGO_Y, in);
+		cow_fade_blit(cow_pb, COW_PB_W, COW_PB_H, COW_PB_X, COW_PB_Y, in);
+	}
+}
+
+static void
+cow_anim_a(uint32_t t)
+{
+	(void)t;
+	if (cow_snap != NULL && !cow_a_cleared) {
+		cow_fade_blit(cow_snap, cow_sw, cow_sh, cow_sx0, cow_sy0, 0);
+		cow_a_cleared = 1;
 	}
 }
 
@@ -344,7 +293,7 @@ cow_splash_thread(__unused void *arg, __unused wait_result_t wr)
 			}
 			cow_draw_spinner(ms - COW_B_END);
 		}
-		assert_wait_timeout((event_t)&cow_wait_event, THREAD_UNINT, 33, 1000 * NSEC_PER_USEC);
+		assert_wait_timeout((event_t)&cow_wait_event, THREAD_UNINT, ms < COW_B_END ? 8 : 33, 1000 * NSEC_PER_USEC);
 		thread_block(THREAD_CONTINUE_NULL);
 	}
 	printf("COW SPLASH: done (gui %d)\n", sweet_console_muted);
@@ -390,7 +339,7 @@ cow_splash_init(void)
 	cow_w = (uint32_t)v.v_width;
 	cow_h = (uint32_t)v.v_height;
 	cow_stride = (uint32_t)v.v_rowBytes / 4;
-	cow_fb = (volatile uint32_t *)ml_io_map((vm_offset_t)v.v_baseAddr,
+	cow_fb = (volatile uint32_t *)ml_io_map_wcomb((vm_offset_t)v.v_baseAddr,
 	    round_page((vm_size_t)v.v_rowBytes * v.v_height));
 	thread_t th;
 	/* top kernel priority: the bootstrap thread must not hold the animation back */
