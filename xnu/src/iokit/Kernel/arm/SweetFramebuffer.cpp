@@ -9337,6 +9337,18 @@ sweet_scan_gpu_kick(void)
  * slots). Afterwards nothing differs from the live poke: display off leaves the direct geometry (0989) with
  * sweet_scan.on kept, and the next slot frames (3 in a row, 0979) enter it again. p scanout 0|1 before that disarms it.
  */
+static void sweet_scan_leave(AppleCLCD *fb, const char *why);
+static void
+sweet_scan_first_reenter(void *arg)
+{
+	AppleCLCD *fb = (AppleCLCD *)arg;
+	IOSleep(1000);
+	if (sweet_scan.on && !fb->fPowerOff) {
+		IOLog("SWEET SCANOUT: first-entry re-enter (CowiOS): leaving ABL-based direct geometry once\n");
+		sweet_scan_leave(fb, "first-entry re-enter");
+	}
+}
+
 static void
 sweet_scan_auto(AppleCLCD *fb, const uint8_t *rec)
 {
@@ -9363,6 +9375,15 @@ sweet_scan_auto(AppleCLCD *fb, const uint8_t *rec)
 	IOLog("SWEET SCANOUT: auto on (1046 default sweetscanout=2): swap %u from %s, surface %u in slot %u\n",
 	    get32(rec, 0x50), name, sid, n - 1);
 	sweet_scan_set(fb, true, "auto (1046: sweetscanout=2, first slot swap)");
+	/*
+	 * CowiOS steel: the first direct-scanout entry after boot is built on top of ABL's MDP set-up and the panel stays
+	 * black (the owner saw it on every cold boot; p scanout 0 + 1 fixed it). Leave the direct geometry once, 1 s later:
+	 * the pipes go back to our own panel-buffer state (sweet_mdp_restore_locked) and the scan thread re-enters from it
+	 * on the next slot frames, exactly as after any display off/on.
+	 */
+	if (IOCreateThread(sweet_scan_first_reenter, fb) == NULL) {
+		IOLog("SWEET SCANOUT: first-entry re-enter: no thread\n");
+	}
 }
 
 /*
