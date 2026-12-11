@@ -68,29 +68,24 @@ cow_isqrt(uint32_t v)
 	return r;
 }
 
-/* iOS-style rounded corners, applied when drawing: the picture over black, mask = coverage */
-static inline uint32_t
-cow_round(uint32_t p, uint32_t m)
+
+static void
+cow_blit(const uint32_t *src, uint32_t w, uint32_t h, uint32_t x0, uint32_t y0)
 {
-	if (m == 255) {
-		return p;
+	for (uint32_t y = 0; y < h; y++) {
+		volatile uint32_t *row = cow_fb + (y0 + y) * cow_stride + x0;
+		for (uint32_t x = 0; x < w; x++) {
+			row[x] = src[y * w + x];
+		}
 	}
-	uint32_t r = ((p >> 16) & 0xff) * m / 255, g = ((p >> 8) & 0xff) * m / 255, b = (p & 0xff) * m / 255;
-	return 0xff000000u | (r << 16) | (g << 8) | b;
 }
 
+/* the user's boot screen: logo in the middle, POWERED BY VUNTRAQ at the bottom (cow_icon.h) */
 static void
 cow_draw_icon(void)
 {
-	uint32_t x0 = (cow_w - COW_ICON_SIZE) / 2, y0 = COW_ICON_CY - COW_ICON_SIZE / 2;
-	for (uint32_t y = 0; y < COW_ICON_SIZE; y++) {
-		volatile uint32_t *row = cow_fb + (y0 + y) * cow_stride + x0;
-		const uint32_t *src = cow_icon + y * COW_ICON_SIZE;
-		const uint8_t *msk = cow_mask + y * COW_ICON_SIZE;
-		for (uint32_t x = 0; x < COW_ICON_SIZE; x++) {
-			row[x] = cow_round(src[x], msk[x]);
-		}
-	}
+	cow_blit(cow_logo, COW_LOGO_W, COW_LOGO_H, COW_LOGO_X, COW_LOGO_Y);
+	cow_blit(cow_pb, COW_PB_W, COW_PB_H, COW_PB_X, COW_PB_Y);
 }
 
 /* smoothstep on 0..1024 */
@@ -216,7 +211,7 @@ cow_splash_init(void)
 	}
 	PE_Video v;
 	PE_current_console(&v);
-	if (v.v_baseAddr == 0 || v.v_width < COW_ICON_SIZE || v.v_height < COW_SPIN_CY + COW_BOX ||
+	if (v.v_baseAddr == 0 || v.v_width < COW_PB_X + COW_PB_W || v.v_height < COW_SPIN_CY + COW_BOX ||
 	    (v.v_rowBytes & 3) || v.v_rowBytes < v.v_width * 4) {
 		printf("COW SPLASH: no usable framebuffer\n");
 		return;

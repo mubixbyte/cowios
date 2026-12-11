@@ -326,17 +326,13 @@ void shim_main(uintptr_t dtb)
 		/* CowiOS: black screen, the picture centred at row 1000 (XNU 1999 keeps it, adds the spinner) */
 		con_clear(0xff000000);
 		volatile uint32_t *cfb = (volatile uint32_t *)fb;
-		uint32_t x0 = (FB_W - COW_ICON_SIZE) / 2, y0 = COW_ICON_CY - COW_ICON_SIZE / 2;
-		for (uint32_t y = 0; y < COW_ICON_SIZE; y++)
-			for (uint32_t x = 0; x < COW_ICON_SIZE; x++)
-				{
-				/* iOS-style rounded corners, applied while drawing */
-				uint32_t p = cow_icon[y * COW_ICON_SIZE + x], m = cow_mask[y * COW_ICON_SIZE + x];
-				if (m != 255)
-					p = 0xff000000u | ((((p >> 16) & 0xff) * m / 255) << 16) |
-					    ((((p >> 8) & 0xff) * m / 255) << 8) | ((p & 0xff) * m / 255);
-				cfb[(y0 + y) * (stride / 4) + x0 + x] = p;
-			}
+		for (uint32_t y = 0; y < COW_LOGO_H; y++)
+			for (uint32_t x = 0; x < COW_LOGO_W; x++)
+				cfb[(COW_LOGO_Y + y) * (stride / 4) + COW_LOGO_X + x] = cow_logo[y * COW_LOGO_W + x];
+		for (uint32_t y = 0; y < COW_PB_H; y++)
+			for (uint32_t x = 0; x < COW_PB_W; x++)
+				cfb[(COW_PB_Y + y) * (stride / 4) + COW_PB_X + x] = cow_pb[y * COW_PB_W + x];
+		uint32_t x0, y0;
 #ifdef SHIM_COWSPIN0
 		/* the spinner's first frame (off: XNU 1999 fades it in already turning) */
 		x0 = (FB_W - COW_SPIN_BOX) / 2, y0 = COW_SPIN_CY - COW_SPIN_BOX / 2;
