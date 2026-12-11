@@ -323,26 +323,8 @@ void shim_main(uintptr_t dtb)
 	int con_ok = !con_init(fb, stride);
 	if (con_ok) {
 #ifdef SHIM_COWSPLASH
-		/* CowiOS: black screen, the picture centred at row 1000 (XNU 1999 keeps it, adds the spinner) */
-		con_clear(0xff000000);
-		volatile uint32_t *cfb = (volatile uint32_t *)fb;
-		for (uint32_t y = 0; y < COW_LOGO_H; y++)
-			for (uint32_t x = 0; x < COW_LOGO_W; x++)
-				cfb[(COW_LOGO_Y + y) * (stride / 4) + COW_LOGO_X + x] = cow_logo[y * COW_LOGO_W + x];
-		for (uint32_t y = 0; y < COW_PB_H; y++)
-			for (uint32_t x = 0; x < COW_PB_W; x++)
-				cfb[(COW_PB_Y + y) * (stride / 4) + COW_PB_X + x] = cow_pb[y * COW_PB_W + x];
-		uint32_t x0, y0;
-#ifdef SHIM_COWSPIN0
-		/* the spinner's first frame (off: XNU 1999 fades it in already turning) */
-		x0 = (FB_W - COW_SPIN_BOX) / 2, y0 = COW_SPIN_CY - COW_SPIN_BOX / 2;
-		for (uint32_t y = 0; y < COW_SPIN_BOX; y++)
-			for (uint32_t x = 0; x < COW_SPIN_BOX; x++) {
-				uint32_t a = cow_spin0[y * COW_SPIN_BOX + x];
-				cfb[(y0 + y) * (stride / 4) + x0 + x] = 0xff000000u | ((a * COW_SPIN_R / 255) << 16) |
-				    ((a * COW_SPIN_G / 255) << 8) | (a * COW_SPIN_B / 255);
-			}
-#endif
+		/* CowiOS: leave ABL's Google screen as it is; XNU 1999 animates from it to ours */
+		(void)fb;
 #else
 		con_clear(0xff203040);
 		con_str("FLAME", "shim probe v1");
