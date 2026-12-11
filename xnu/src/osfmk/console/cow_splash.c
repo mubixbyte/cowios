@@ -157,9 +157,9 @@ cow_draw_spinner(uint64_t ms)
  * in RAM, every 8 ms (as smooth as the panel's refresh allows).
  */
 #include <kern/kalloc.h>
-#define COW_A_END       320     /* Google out */
-#define COW_B_BEGIN     260
-#define COW_B_END       820     /* ours in */
+#define COW_A_END       640     /* Google out */
+#define COW_B_BEGIN     520
+#define COW_B_END       1640     /* ours in */
 extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
 
 static uint32_t *cow_snap, cow_sx0, cow_sy0, cow_sw, cow_sh;    /* ABL's picture box, full resolution */
@@ -234,6 +234,31 @@ cow_fade_blit(const uint32_t *src, uint32_t w, uint32_t h, uint32_t x0, uint32_t
 	}
 }
 
+
+/* black everywhere but our two elements and the spinner box (rows outside them whole, the rest at the sides) */
+static void
+cow_clear_rest(void)
+{
+	for (uint32_t y = 0; y < cow_h; y++) {
+		volatile uint32_t *row = cow_fb + y * cow_stride;
+		uint32_t a = 0, b = 0;          /* the [a, b) columns to keep on this row */
+		if (y >= COW_LOGO_Y && y < COW_LOGO_Y + COW_LOGO_H) {
+			a = COW_LOGO_X; b = COW_LOGO_X + COW_LOGO_W;
+		} else if (y >= COW_PB_Y && y < COW_PB_Y + COW_PB_H) {
+			a = COW_PB_X; b = COW_PB_X + COW_PB_W;
+		} else if (y + COW_SPIN_BOX / 2 >= COW_SPIN_CY && y < COW_SPIN_CY + COW_SPIN_BOX / 2) {
+			a = cow_w / 2 - COW_SPIN_BOX / 2; b = cow_w / 2 + COW_SPIN_BOX / 2;
+		}
+		for (uint32_t x = 0; x < cow_w; x++) {
+			if (x >= a && x < b) {
+				x = b - 1;
+				continue;
+			}
+			row[x] = 0xff000000u;
+		}
+	}
+}
+
 static void
 cow_anim_frame(uint64_t ms)
 {
@@ -242,6 +267,7 @@ cow_anim_frame(uint64_t ms)
 		uint32_t out = 256 - cow_smooth(t, 0, COW_A_END);
 		cow_fade_blit(cow_snap, cow_sw, cow_sh, cow_sx0, cow_sy0, out);
 		if (out == 0) {
+			cow_clear_rest();       /* whatever of ABL's screen the box missed */
 			cow_a_cleared = 1;
 		}
 	}
@@ -258,6 +284,7 @@ cow_anim_a(uint32_t t)
 	(void)t;
 	if (cow_snap != NULL && !cow_a_cleared) {
 		cow_fade_blit(cow_snap, cow_sw, cow_sh, cow_sx0, cow_sy0, 0);
+		cow_clear_rest();
 		cow_a_cleared = 1;
 	}
 }
@@ -289,6 +316,7 @@ cow_splash_thread(__unused void *arg, __unused wait_result_t wr)
 		} else {
 			if (n % 30 == 0 || !cow_a_cleared) {
 				cow_anim_a(COW_A_END);  /* make sure ABL's picture is gone */
+				cow_clear_rest();       /* nothing else on the screen but ours */
 				cow_draw_icon();        /* the console may have cleared the screen */
 			}
 			cow_draw_spinner(ms - COW_B_END);

@@ -7,7 +7,7 @@
 #define COW_PB_H 156
 #define COW_PB_X 195
 #define COW_PB_Y 1860
-#define COW_SPIN_CY 1635
+#define COW_SPIN_CY 2180
 #define COW_SPIN_BOX 128
 #define COW_SPIN_R 61
 #define COW_SPIN_G 220
