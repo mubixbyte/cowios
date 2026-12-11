@@ -38,6 +38,9 @@ int
 cow_splash_hold(void)
 {
 	if (cow_on < 0) {
+		if (!PE_state.initialized) {
+			return 1;	/* boot-args not readable yet (very early console): keep quiet, decide later */
+		}
 		int v = 0;
 		v = 1;	/* CowiOS steel: on unless cowsplash=0 */
 		PE_parse_boot_argn("cowsplash", &v, sizeof(v));
