@@ -48,6 +48,7 @@
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/sysctl.h>
 #include "sweet_stall.h"
 #include <sys/errno.h>
 #include <kern/clock.h>
