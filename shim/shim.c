@@ -10,6 +10,9 @@
  */
 #include <stdint.h>
 #include "console.h"
+#ifdef SHIM_COWSPLASH
+#include "cow_icon.h"
+#endif
 #include "fdt.h"
 #include "loader.h"
 #include "ramlog.h"
@@ -319,8 +322,35 @@ void shim_main(uintptr_t dtb)
 	uint32_t stride = sde.pipe ? rd32(sde.pipe + 0x24) & 0xffff : 0;
 	int con_ok = !con_init(fb, stride);
 	if (con_ok) {
+#ifdef SHIM_COWSPLASH
+		/* CowiOS: black screen, the picture centred at row 1000 (XNU 1999 keeps it, adds the spinner) */
+		con_clear(0xff000000);
+		volatile uint32_t *cfb = (volatile uint32_t *)fb;
+		uint32_t x0 = (FB_W - COW_ICON_SIZE) / 2, y0 = COW_ICON_CY - COW_ICON_SIZE / 2;
+		for (uint32_t y = 0; y < COW_ICON_SIZE; y++)
+			for (uint32_t x = 0; x < COW_ICON_SIZE; x++)
+				{
+				/* iOS-style rounded corners, applied while drawing */
+				uint32_t p = cow_icon[y * COW_ICON_SIZE + x], m = cow_mask[y * COW_ICON_SIZE + x];
+				if (m != 255)
+					p = 0xff000000u | ((((p >> 16) & 0xff) * m / 255) << 16) |
+					    ((((p >> 8) & 0xff) * m / 255) << 8) | ((p & 0xff) * m / 255);
+				cfb[(y0 + y) * (stride / 4) + x0 + x] = p;
+			}
+#ifdef SHIM_COWSPIN0
+		/* the spinner's first frame (off: XNU 1999 fades it in already turning) */
+		x0 = (FB_W - COW_SPIN_BOX) / 2, y0 = COW_SPIN_CY - COW_SPIN_BOX / 2;
+		for (uint32_t y = 0; y < COW_SPIN_BOX; y++)
+			for (uint32_t x = 0; x < COW_SPIN_BOX; x++) {
+				uint32_t a = cow_spin0[y * COW_SPIN_BOX + x];
+				cfb[(y0 + y) * (stride / 4) + x0 + x] = 0xff000000u | ((a * COW_SPIN_R / 255) << 16) |
+				    ((a * COW_SPIN_G / 255) << 8) | (a * COW_SPIN_B / 255);
+			}
+#endif
+#else
 		con_clear(0xff203040);
 		con_str("FLAME", "shim probe v1");
+#endif
 	}
 	sde_autorefresh(1);
 	sde_sample("autorefresh", 16, 20);
