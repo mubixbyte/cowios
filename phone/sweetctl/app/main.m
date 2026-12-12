@@ -341,7 +341,7 @@ corners_read(void)
 	NSString *o = nil;
 	int r = run_helper(@[ @"id" ], &o);
 	self.helperRoot = r == 0;
-	self.helperState = r == 0 ? @"sweetctl: root" : (r < 0 ? @"sweetctl missing: install /var/local/bin/sweetctl"
+	self.helperState = r == 0 ? @"Доступ к системе: есть" : (r < 0 ? @"sweetctl missing: install /var/local/bin/sweetctl"
 			  : [NSString stringWithFormat:@"sweetctl is not setuid root (%@): chown root:wheel + chmod 4755",
 				   [o stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]]);
 }
@@ -856,7 +856,7 @@ enum { KS_ABOUT, KS_EDIT, KS_EXTRA, KS_N };
 	UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Display Zoom"
 								    message:[NSString stringWithFormat:@"Switch to %@ and restart backboardd now?", label]
 							     preferredStyle:UIAlertControllerStyleAlert];
-	[ac addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+	[ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
 	[ac addAction:[UIAlertAction actionWithTitle:@"Apply & Restart" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
 		[self.m applyCanvas:v render:YES];
 		[self.tableView reloadData];
@@ -907,7 +907,7 @@ enum { KS_ABOUT, KS_EDIT, KS_EXTRA, KS_N };
 - (void)viewDidLoad
 {
 	[super viewDidLoad];
-	self.title = @"Sweet Control";
+	self.title = @"Port Modification";
 	self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Respring" style:UIBarButtonItemStylePlain
 										 target:self action:@selector(respring)];
 	self.refreshControl = [UIRefreshControl new];
@@ -982,7 +982,7 @@ enum { KS_ABOUT, KS_EDIT, KS_EXTRA, KS_N };
 	if ((NSUInteger)s <= self.m.sections.count) {
 		return self.m.sections[s - 1][@"title"];
 	}
-	return @"Restart and reboot";
+	return self.m.sections.count ? @"Restart and reboot" : @"Питание";
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s
@@ -992,6 +992,9 @@ enum { KS_ABOUT, KS_EDIT, KS_EXTRA, KS_N };
 	}
 	if ((NSUInteger)s <= self.m.sections.count) {
 		return self.m.sections[s - 1][@"footer"];
+	}
+	if (!self.m.sections.count) {
+		return @"CowiOS. Перезагрузка в fastboot нужна для прошивки и загрузки сборок с компьютера.";
 	}
 	return [NSString stringWithFormat:@"Knobs: %@. Changes are logged in /var/local/sweetctl/changes.log; each file's original is kept as FILE.pre-sweetctl.",
 	    self.m.source];
@@ -1086,7 +1089,7 @@ enum { KS_ABOUT, KS_EDIT, KS_EXTRA, KS_N };
 	if (a[@"confirm"]) {
 		UIAlertController *ac = [UIAlertController alertControllerWithTitle:a[@"title"] message:a[@"confirm"]
 								      preferredStyle:UIAlertControllerStyleAlert];
-		[ac addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+		[ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
 		[ac addAction:[UIAlertAction actionWithTitle:a[@"title"] style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
 			go();
 		}]];

@@ -20,6 +20,9 @@
  *   sweetctl render                      kill -9 backboardd (render server: Metal env, CA env; SpringBoard and apps follow)
  *   sweetctl userspace-reboot            reboot3(RB2_USERREBOOT): all of userland again, same kernel, live sysctls kept
  *   sweetctl reboot                      full reboot (the RAM-booted image is gone: fastboot boot it again)
+ *   sweetctl reboot-normal               CowiOS: full reboot into boot_a (kern.sweet_reboot_fastboot=0 first)
+ *   sweetctl reboot-fastboot             CowiOS: full reboot into the bootloader's fastboot (kern.sweet_reboot_fastboot=1 first)
+ *   sweetctl poweroff                    CowiOS: power off (reboot(RB_HALT): kPEHaltCPU -> PSCI SYSTEM_OFF, 1640)
  *   sweetctl boot-set NAME VALUE         remember a kern.sweet_* value in /var/local/sweetctl/boot.conf
  *   sweetctl boot-del NAME | boot-list
  *   sweetctl boot-apply [--once]         set every boot.conf value now (--once: only once per kernel boot;
@@ -823,6 +826,22 @@ main(int argc, char **argv)
 	}
 	if (!strcmp(c, "reboot")) {
 		return do_reboot(0);
+	}
+	if (!strcmp(c, "reboot-normal") || !strcmp(c, "reboot-fastboot")) {
+		int fb = !strcmp(c, "reboot-fastboot");
+		if (sysctlbyname("kern.sweet_reboot_fastboot", NULL, NULL, &fb, sizeof(fb)) != 0) {
+			return die("kern.sweet_reboot_fastboot: %s", strerror(errno));
+		}
+		return do_reboot(0);
+	}
+	if (!strcmp(c, "poweroff")) {
+		sync();
+		int (*rb)(int) = (int (*)(int))dlsym(RTLD_DEFAULT, "reboot");
+		if (rb == NULL) {
+			return die("reboot not found%s", "");
+		}
+		rb(0x08);	/* RB_HALT */
+		return die("poweroff failed: %s", strerror(errno));
 	}
 	if (!strcmp(c, "boot-set") && argc == 4) {
 		if (strncmp(argv[2], "kern.sweet_", 11) != 0) {
