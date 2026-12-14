@@ -3633,7 +3633,8 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
             // a Clear in the tile (clear_gmem_attachment): the base format, the colour, all four components
             for (uint32_t i = 0; clearWords != nullptr && i < kMaxColorOutputs; i++) {
                 if (!((clear >> i) & 1)) continue;
-                const FormatInfo& cf = attachmentOf(pass, i).texture->info();
+                const Attachment att = attachmentOf(pass, i);   /* (CowiOS) named: GCC -Wdangling-reference */
+                const FormatInfo& cf = att.texture->info();
                 reg(stream, REG_A6XX_RB_BLIT_DST_INFO, rbBlitDstInfo(colorFmt(cf), TILE6_LINEAR, WZYX));
                 reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(BLIT_EVENT_CLEAR, cf.element != kElemFloat, 0xf));
                 reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.base[i]);
