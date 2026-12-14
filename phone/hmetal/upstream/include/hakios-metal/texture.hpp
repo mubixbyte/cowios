@@ -609,8 +609,13 @@ private:
   public:
     // (ws-hm-ubwc2) HM_UBWC_LOG: whether anything has written this compressed texture yet (a draw, a fill, a copy)
     bool ubwcFirstUse() const { return !ubwcUsed_.exchange(true, std::memory_order_relaxed); }
+    // (GPU-37) HM_UBWC_FASTZERO: defer full-surface CPU pixel memset to GPU CP_BLIT solid-zero (or skip on full Clear)
+    bool needsUbwcZero() const { return ubwcNeedsZero_.load(std::memory_order_acquire); }
+    bool takeUbwcZero() const { return ubwcNeedsZero_.exchange(false, std::memory_order_acq_rel); }
+    void clearUbwcZero() const { ubwcNeedsZero_.store(false, std::memory_order_release); }
   private:
     mutable std::atomic<bool> ubwcUsed_{false};
+    mutable std::atomic<bool> ubwcNeedsZero_{false};
     // ...and the linear rows this processor writes and reads (replace, read): copied into the compressed layout by the
     // GPU before a draw samples the texture after they changed (CommandBuffer::draw, freshen)
     std::shared_ptr<Texture> staging_;
@@ -645,7 +650,14 @@ public:
     const Texture* staging() const { return staging_.get(); }
     bool takeStale() const { return stale_.exchange(false); }   // true once a draw is to copy the rows in
     void markStale() const { stale_ = true; }
+    // (GPU-39) Lazy 8x8-block LRZ auxiliary buffer for 1x depth textures on Adreno 620
+    std::shared_ptr<Buffer> ensureLrz(Gpu& gpu, uint32_t* outPitch, uint32_t* outHeight) const;
 private:
+    mutable std::mutex lrzLock_;
+    mutable std::shared_ptr<Buffer> lrzBuf_;
+    mutable uint32_t lrzPitch_ = 0, lrzHeight_ = 0;
+    mutable std::atomic<bool> sampledDescReady_{false};   // (GPU-34) cached sampledDescriptor()
+    mutable a6xx::TexConst sampledDesc_{};
     uint64_t ubwcOffset_ = 0;
     uint32_t ubwcPitch_ = 0, ubwcLayerSize_ = 0, ubwcLogW_ = 0, ubwcLogH_ = 0;
     void takeUbwc(const Texture& p) {

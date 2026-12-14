@@ -51,6 +51,8 @@ void poolStats(uint64_t out[kPoolKinds + 2]);
 // every queue's idle memory let go (CommandQueue::trim); FORCE: what is idle at all, not only what has been for HM_POOL_IDLE_S.
 // Returns the bytes freed. Called by newBuffer when the kernel refuses an allocation, and past HM_POOL_SOFT_MB.
 uint64_t trimAllQueues(bool force);
+// (GPU-41) Trim only the queues belonging to GPU (used by hakios_metal_device_trim).
+uint64_t trimQueuesForGpu(const Gpu& gpu, bool force);
 // (GPU-12) Pool OOM purge hook: called by newBuffer() after trimAllQueues(true) when the kernel
 // still refuses an allocation, so C API devices can purge MTLPurgeableStateVolatile resources.
 using PoolPurgeHook = uint64_t (*)(Gpu&);
@@ -62,16 +64,19 @@ uint64_t fillsDropped();
 // pixels (each draw's area), [2] passes resolved, [3] culled under a full-target cover, [4] under a part cover, [5] draws
 // a reader kept, [6] HM_DEADFILL=2 take-backs under a full-target cover (also in fillsDropped), [7] their pixels
 void cullStats(uint64_t out[8]);
-// (GPU-03) HM_GMEM_COVERED: passes drawn in tiles because their first draw covered the target (render.cpp)
-uint64_t coveredPasses();
-bool gmemCoveredOn();
+// (GPU-33) HM_PASS_HOIST / HM_CLEAR_DCE process-wide counts: [0] offscreen passes hoisted, [1] non-adjacent passes fused,
+// [2] late-hazard hoist aborts, [3] memoryless clear draws scissor-shrunk, [4] memoryless clears CP_NOP'd, [5] clear pixels saved
+void hoistDceStats(uint64_t out[6]);
 // (ws-hm-cull) HM_CULL: one draw of the open pass, as cullNote (render.cpp) saw it
 struct PassCullNote {
     size_t start = 0;                 // stream_ word where its words begin
     uint32_t at[2] = {0, 0};          // stream_ words of its draw packets (CP_DRAW_INDX_OFFSET / CP_DRAW_INDIRECT_MULTI)
     uint8_t nAt = 0;
     uint8_t writes = 0, over = 0;     // attachments it writes; of them, those it overwrites opaquely (a cover)
+    uint8_t reads = 0;                // (GPU-33) attachments it reads via fbRead / [[color(n)]] / attachment texture binding
+    uint8_t readsFull = 0;            // (GPU-33) attachments sampled as a texture (arbitrary UVs: whole target live)
     bool victim = false;              // may be culled: no side effect, its area known, its draw packets found
+    bool geomKnown = false;           // (GPU-35) caGeometry succeeded: r[0..3] is exact pixel bounds
     bool cover = false, full = false; // a cover (CA's opaque rectangle), over the whole window
     bool fetch = false;               // reads attachments where it draws (fetch, [[color(n)]], an attachment sampled)
     bool blends = false;              // blending on an attachment it writes
@@ -81,6 +86,9 @@ struct PassCullNote {
     int32_t progLoader = -1, texLoader = -1;
     uint32_t inv = 0;
     bool hasInv = false;
+    // (GPU-33) HM_CLEAR_DCE: stream words of GRAS_SC_SCREEN_SCISSOR_TL and _BR for in-place scissor shrinking
+    uint32_t scTl = 0, scBr = 0;
+    bool hasSc = false;
     int32_t r[4] = {0, 0, 0, 0};      // pixels it may touch, X0 Y0 X1 Y1 (X1 Y1 past the last)
     int32_t c[4] = {0, 0, 0, 0};      // a cover's pixels written for certain, the same form
     std::string name;                 // its label (HM_DD only)
@@ -241,6 +249,8 @@ public:
 private:
     bool blitInto(const Texture& src, uint32_t srcLevel, render::BlitRect s, const Texture& dst, uint32_t dstLevel, render::BlitRect d, bool linear,
                   const render::Options& options);
+    void closeCompute();   // (GPU-37) flush batched compute dispatches before render/blit/copy/submit
+    bool ensureUbwcZeroed(const Texture& t, const render::Options& options);   // (GPU-37) HM_UBWC_FASTZERO
 public:
     // -generateMipmapsForTexture:: every level past 0 made from the one above it, halved with linear filtering, in order
     bool generateMipmaps(const Texture& texture, const render::Options& options = render::Options{});
@@ -294,7 +304,9 @@ public:
                     // colour attachment, of them drawn in GMEM, 2D copies with a compressed source or destination, and
                     // draw passes whose compressed-or-linear class differs from the draw pass before (each re-emits
                     // RB_MRT_FLAG_BUFFER and RB_RENDER_CNTL.FLAG_MRTS whatever HM_PASS_STATIC carried)
-                    ubwcPasses = 0, ubwcGmemPasses = 0, ubwcCopies = 0, ubwcSwitches = 0;
+                    ubwcPasses = 0, ubwcGmemPasses = 0, ubwcCopies = 0, ubwcSwitches = 0,
+                    // (GPU-33) HM_CLEAR_DCE per-CB counts
+                    clearsShrunk = 0, clearsNoped = 0;
                     uint64_t cpCopyBytes = 0; };   // (redfin hm-int4) fillsDropped: HM_DEADFILL's draws taken back (render.cpp)   // (gmemPasses of the passes drawn in tiles, binnedPasses of those binned)
     const Counts& counts() const { return counts_; }
     // With profiling on, the command processor writes its always-on counter (CP_ALWAYS_ON_COUNTER, 19.2 MHz) at the start
@@ -407,6 +419,10 @@ public:
 private:
     bool fail(const std::string& why);
     bool skipRefused_ = false;
+    bool csOpen_ = false;                  // (GPU-37) HM_CS_BATCH: batched compute encoder open
+    uint64_t csLastProg_ = 0;              // (GPU-37) last batched compute program GPU address
+    uint32_t csLastShared_ = 0;            // (GPU-37) last batched compute shared memory size
+    std::vector<std::shared_ptr<CommandBuffer>> chainedPre_;   // (GPU-37) HM_CHAIN_PRE: deferred pre-CBs chained into this submit
     Counts counts_;
     bool profile_ = false;
     bool tuning_ = false;     // setGmemTuned's (cleared by a failed stamp buffer too)
@@ -461,9 +477,21 @@ private:
                      const uint32_t* immediates, const compute::Options& options);
     // the end of it, however it ends: the status, the handlers (which see that status), and only then the waiters
     void finish(Status s, bool recycle = true);
+    void useBo(const Bo& bo, bool write) {
+        const Bo* p = &bo;
+        const uint8_t bit = write ? 2u : 1u;
+        const size_t slot = (uintptr_t(p) * 11400714819323198485ull) >> (64 - 8);
+        if (useSeen_[slot].bo == p) {
+            if ((useSeen_[slot].flags & bit) != 0) return;
+            useSeen_[slot].flags |= bit;
+        } else {
+            useSeen_[slot] = UseSeen{p, bit};
+        }
+        uses_.push_back(BoUse{p, write});
+    }
     void use(const Buffer& b, bool write) {
         if (write) b.bumpWriteGen();
-        uses_.push_back(BoUse{&b.bo(), write});
+        useBo(b.bo(), write);
     }
 public:
     // What each register written in a pass holds, for appendDeduped: a draw writes some 500 of them and almost all
@@ -526,6 +554,18 @@ public:
             }
             snapped_ = false;
             log_.clear();
+        }
+        // (GPU-33) drop REG from the shadow so the next write to REG is always emitted (rollback-safe when marked)
+        void forget(uint32_t reg) {
+            if (slots_.empty()) return;
+            const size_t mask = slots_.size() - 1;
+            for (size_t i = (reg * 2654435761u) & mask; slots_[i].key != kEmpty; i = (i + 1) & mask) {
+                if (slots_[i].key == reg) {
+                    if (journaling_ && !snapped_) log_.push_back(Undo{reg, slots_[i].value, true});
+                    erase(reg);
+                    return;
+                }
+            }
         }
     private:
         static constexpr uint32_t kEmpty = ~0u;
@@ -607,6 +647,10 @@ public:
     };
 
 private:
+    // (ws-hm-perf2) memory a lazily ended pass drew into and left in the CCU (dirty_: colour or depth), and memory a tail
+    // flushed whose texture caches were not dropped since (flushed_): GPU address ranges, so that two textures over
+    // one surface or one buffer are the same memory
+    struct Range { uint64_t lo, hi; bool depth; };
     // the pass draws are joining (render.cpp: draw), closed by its tail before anything else is recorded or it is submitted
     struct OpenPass {
         RenderPass pass;
@@ -618,10 +662,8 @@ private:
         // in BODIES, deduplicated among themselves from nothing (BODY_REGS) since each tile replays them after the
         // tile's own register writes, and closePass puts them in the tiles.
         bool gmem = false;
-        // (GPU-03) HM_GMEM_COVERED: the attachments the pass's first draw overwrites whole (an opaque cover of the
-        // target, render.cpp cullNote): closePass does not load them into the tiles whatever their load action
-        uint8_t coverLoad = 0;
         render::GmemPlan plan;
+        render::LrzState lrz{};   // (GPU-39) Adreno 620 LRZ state for GMEM depth passes
         pm4::Stream bodies;
         RegShadow bodyRegs;
         // what the draws touch: the render area (X0 Y0 X1 Y1, the union of render::drawArea's) and the attachments they
@@ -660,6 +702,10 @@ private:
         render::GroupKeys groups;   // (redfin hm-perf) HM_GROUP_SKIP: the register groups the pass's last draw wrote (render::GroupKeys)
         render::DrawCache cache;   // (ws-hm-drawcpu) HM_DRAW_SKIP: what the pass's last draw left loaded (render::DrawCache)
         bool lastFetched = false;   // the last draw read its attachments (render::encodeInPass's AFTER_FETCH for the next)
+        // (GPU-35) HM_FETCH_ORDER=3: dirty screen rects written since the last sysmem fbRead barrier (padded to UBWC granule)
+        bool fetchDirtyFull = true;
+        uint32_t fetchDirtyCount = 0;
+        int32_t fetchDirtyRects[32][4] = {};
         // (ws-hm-cull) HM_DEADFILL=2: the held draw's attachments written, and whether it may be taken back by a cover
         uint8_t dfWrites = 0;
         bool dfVictim = false;
@@ -668,7 +714,11 @@ private:
         // depth/stencil, one sample; never GMEM or both ways), and a note of each draw (render.cpp cullNote/cullResolve)
         int cullLevel = 0;
         bool cullOk = false;
+        bool dceOk = false;   // (GPU-33) HM_CLEAR_DCE active on this sysmem pass
         std::vector<PassCullNote> cull;
+        // (GPU-33) HM_CLEAR_DCE: stream word span [start, end) of each attachment's initial sysmem clearStream in head
+        struct ClearSpan { uint32_t start = 0, end = 0; } memlessClears[kMaxColorOutputs] = {};
+        uint32_t tracePass = 0xffffffffu;
     };
     void cullResolve();   // (ws-hm-cull) HM_CULL: the open pass's covered draws made CP_NOPs (closePass, before anything else)
     // (ws-hm-perf2) LAZY (a draw opening the next pass, HM_PASS_FLUSH=lazy): a sysmem pass ends without its tail, its
@@ -681,10 +731,6 @@ private:
     std::unique_ptr<OpenPass> sparePass_;
     void memlessLog(const OpenPass& p, uint32_t load, uint32_t store);   // (redfin memless) HM_MEMLESS_LOG
     void useAttachments(const RenderPass& pass);
-    // (ws-hm-perf2) memory a lazily ended pass drew into and left in the CCU (dirty_: colour or depth), and memory a tail
-    // flushed whose texture caches were not dropped since (flushed_): GPU address ranges, so that two textures over
-    // one surface or one buffer are the same memory
-    struct Range { uint64_t lo, hi; bool depth; };
     std::vector<Range> dirty_, flushed_;
     render::Options dirtyOptions_;
     void flushDirty();               // the full tail for dirty_, with no pass open (closePass(false))
@@ -699,6 +745,7 @@ private:
     bool barrier(bool full);
     int lastPassUbwc_ = -1;   // (ws-hm-int6) the class of the draw pass opened last: 1 compressed, 0 linear, -1 none yet
     std::unique_ptr<OpenPass> open_;
+    uint32_t perfBeginEnc_ = 0xffff;
     const Texture* lastClosed_ = nullptr;   // (redfin hmv4) the colour attachment 0 of the pass closed last (pass splits)
 public:
     // (redfin hmv4) a draw pass opened on the same colour attachment 0 as the pass just before it, by why it did not
@@ -733,6 +780,10 @@ public:
     static bool passStatic();
     static bool passMerge();
     static void setPassModesForTesting(int lazy, int carry, int merge);
+    // (GPU-33) HM_PASS_HOIST (0 off, 1 whole-texture independent offscreen hoisting) and HM_CLEAR_DCE (0 off, 1 memoryless
+    // attachment_clear scissor shrinking + dead clear elimination). Tests: 0 / 1 override, -1 read environment again.
+    static int clearDceMode();
+    static void setClearDceForTesting(int mode);
     // (redfin hm-perf) HM_DRAW_DIRECT (default 1): a draw into the open sysmem pass encoded onto the stream through a
     // deduplicating filter instead of a scratch stream and appendDeduped (the same words). Tests: 1 / 0, -1 the environment's
     static void setDrawDirectForTesting(int on);
@@ -790,6 +841,13 @@ private:
     };
     // the GPU address of K's words in this buffer, uploading them when they are not there; 0 with *WHY when out of memory
     uint64_t programAddress(const Kernel& k, std::string* why);
+    struct ProgMru {
+        const uint32_t* words = nullptr;
+        uint32_t numWords = 0, first = 0, last = 0;
+        uint64_t gpuAddress = 0;
+    };
+    ProgMru progMru_[4]{};
+    uint32_t progMruNext_ = 0;
     std::unordered_multimap<const uint32_t*, Uploaded> uploaded_;
 
     std::shared_ptr<CommandQueue> owner_;
@@ -797,6 +855,8 @@ private:
     std::atomic<Status> status_{kNotEnqueued};
     std::string error_;
     pm4::Stream stream_;
+    struct UseSeen { const Bo* bo = nullptr; uint8_t flags = 0; };
+    UseSeen useSeen_[256]{};
     std::vector<BoUse> uses_;
     std::vector<std::shared_ptr<const Buffer>> kept_;   // the buffers it uses stay alive until it completes
     std::vector<std::shared_ptr<const void>> keptAny_;

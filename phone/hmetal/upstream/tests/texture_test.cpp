@@ -1,8 +1,10 @@
 // Textures and samplers as objects: the layout rule (fdl6_layout's pitch and size for a linear 2D image), the row
 // conversion between the caller's stride and the GPU's, the two descriptors against literals, the sampler words
 // against literals, and every refusal by its sentence. Nothing here reaches a dispatch; compute_test does that.
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "hakios-metal/fake_gpu.hpp"
@@ -1491,4 +1493,67 @@ TEST(gpu26_native_500_and_p010_surface_wrap) {
     Texture::setYcbcrTpModeForTesting(1);
     CHECK_EQ(Texture::ycbcrTpMode(), 1);
     Texture::setYcbcrTpModeForTesting(-1);
+}
+
+TEST(purge_decoded_copies_never_self_deadlocks_on_concurrent_texture_drop) {
+    // GPU-40 regression: Texture::purgeDecodedCopies() used to drop temporary
+    // shared_ptr<Texture>s from gTextures.lock() while still holding gIdLock; if
+    // another thread dropped the last strong ref simultaneously, ~Texture()'s
+    // custom deleter re-entered non-recursive gIdLock on the same thread.
+    std::atomic<bool> done{false};
+    std::thread churn1([&]() {
+        Rig r;
+        for (int i = 0; i < 1200; i++) {
+            auto t = make(r, PixelFormat::kBGRA8Unorm, 16, 16);
+            CHECK(t != nullptr);
+        }
+    });
+    std::thread churn2([&]() {
+        Rig r;
+        for (int i = 0; i < 1200; i++) {
+            auto t = make(r, PixelFormat::kBGRA8Unorm, 16, 16);
+            CHECK(t != nullptr);
+        }
+        done.store(true, std::memory_order_release);
+    });
+    int sweeps = 0;
+    while (!done.load(std::memory_order_acquire) || sweeps < 200) {
+        (void)Texture::purgeDecodedCopies(1, nullptr);
+        sweeps++;
+    }
+    churn1.join();
+    churn2.join();
+    CHECK(sweeps >= 200);
+}
+
+TEST(own_memory_rgb10a8_2p_xr10_allocates_two_planes) {
+    // GPU-41 regression: PencilKit creates non-IOSurface 2436x1125 RGB10A8_2P_XR10 (550) offscreen
+    // render targets; Texture::make must allocate plane 0 + 64B-pitched alpha plane 1 with 4-row padding
+    // so both xrTarget() companions and xr_encode/xr_decode fitsTp2d() succeed.
+    Rig r;
+    for (PixelFormat fmt : {PixelFormat::kRGB10A8_2P_XR10, PixelFormat::kRGB10A8_2P_XR10_sRGB}) {
+        TextureDesc d;
+        d.format = fmt;
+        d.width = 2436;
+        d.height = 1125;
+        d.usage = kTextureUsageRead | kTextureUsageRenderTarget;
+        std::string why;
+        auto tex = Texture::make(r.gpu, d, &why);
+        CHECK(tex != nullptr);
+        if (tex == nullptr) continue;
+        const Texture::SurfacePlane ap = tex->secondPlane();
+        CHECK(ap.offset != 0);
+        CHECK_EQ(ap.offset % 4096ull, 0ull);
+        CHECK_EQ(ap.rowBytes % 64u, 0u);
+        CHECK(ap.rowBytes >= d.width);
+        const uint64_t padH = (uint64_t(d.height) + 3ull) & ~uint64_t(3);
+        CHECK(ap.offset + padH * ap.rowBytes <= tex->buffer()->length());
+        auto comp = tex->xrTarget(r.gpu, false, &why);
+        CHECK(comp != nullptr);
+        if (comp != nullptr) {
+            CHECK(comp->tex != nullptr);
+            CHECK_EQ(comp->tex->width(), d.width);
+            CHECK_EQ(comp->tex->height(), d.height);
+        }
+    }
 }

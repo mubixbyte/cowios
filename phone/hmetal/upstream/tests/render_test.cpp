@@ -3503,7 +3503,26 @@ TEST(ubwc2_a_reused_buffer_under_a_new_compressed_target_starts_from_clean_flags
     z.zeroKiB = 2048;
     setUbwcRules(z);
     {
+        // (GPU-37) HM_UBWC_FASTZERO=1 (default): flag buffer zeroed on CPU, pixels deferred to GPU CP_BLIT on non-Clear first use
+        setenv("HM_UBWC_FASTZERO", "1", 1);
+        auto bf = ubwcTarget(r, 120, 40);
+        CHECK(bf != nullptr);
+        if (bf == nullptr) { unsetenv("HM_UBWC_FASTZERO"); setUbwcRules(saved); return; }
+        CHECK(bf->needsUbwcZero());
+        const auto flagsF = r.fake->memory(flagsAt, dataAt - flagsAt);
+        CHECK(!flagsF.empty() && std::all_of(flagsF.begin(), flagsF.end(), [](uint8_t v) { return v == 0; }));
+        const auto faultsF = r.fake->stats().faults;
+        CHECK(drawPart(*bf, nullptr));
+        CHECK(!bf->needsUbwcZero());
+        CHECK_EQ(r.fake->stats().faults, faultsF);
+        std::vector<uint8_t> junkF(length, 0x5a);
+        CHECK(r.fake->scribble(bf->buffer()->gpuAddress(), junkF.data(), length));
+    }
+    {
+        // Legacy HM_UBWC_FASTZERO=0: CPU memset zeroes pixels at Texture::make()
+        setenv("HM_UBWC_FASTZERO", "0", 1);
         auto b = ubwcTarget(r, 120, 40);
+        unsetenv("HM_UBWC_FASTZERO");
         CHECK(b != nullptr);
         if (b == nullptr) { setUbwcRules(saved); return; }
         CHECK_EQ(b->flagAddress(), flagsAt);   // the same memory
@@ -6233,64 +6252,6 @@ TEST(a_pass_in_gmem_loads_and_stores_every_tile_in_place) {
     }
 }
 
-// (ui90 ubwc-gmem) HM_GMEM_UBWC: a pass into a compressed target in GMEM -- off, the plan refuses it (sysmem as before);
-// on, every tile loaded and stored by the event blit through the image's flags (TILE6_3, WZYX, FLAGS, its flag buffer:
-// the fake judges each), the draws run in the tiles with the MRT state of sysmem, and the image then samples as one
-// written in compressed form. A small target and backboardd's full screen (the rows' padding past 2436 in reach).
-TEST(a_compressed_target_in_gmem_is_loaded_and_stored_through_its_flags) {
-    NoDeadFill noDeadFill;
-    struct Back { ~Back() { render::setGmemUbwcForTesting(-1); } } back;
-    for (const auto& [w, h] : {std::pair<uint32_t, uint32_t>{64, 64}, {1125, 2436}}) {
-        Rig r;
-        auto u = ubwcTarget(r, w, h);
-        if (u == nullptr) return;
-        RenderPass a;
-        a.color0 = u.get();
-        render::GmemPlan p;
-        std::string why;
-        render::setGmemUbwcForTesting(0);
-        CHECK(!render::gmemPlan(a, &p, &why));
-        CHECK(why.find("compressed") != std::string::npos);
-        render::setGmemUbwcForTesting(1);
-        CHECK(render::gmemPlan(a, &p, &why));
-        // first written in sysmem (a Clear), so that the tiles' loads read an image written in compressed form
-        RenderPass first = a;
-        first.load = LoadAction::kClear;
-        auto cb0 = r.queue->commandBuffer();
-        CHECK(cb0->draw(flatProgram(), first, wholeDraw(3, w, h), Bindings{}, Bindings{}));
-        cb0->commit();
-        cb0->waitUntilCompleted();
-        const auto s0 = r.fake->stats();
-        render::Options o;
-        o.gmem = true;
-        auto cb = r.queue->commandBuffer();
-        CHECK(cb->draw(flatProgram(), a, wholeDraw(3, w, h), Bindings{}, Bindings{}, o));
-        CHECK(cb->draw(flatProgram(), a, wholeDraw(3, w, h), Bindings{}, Bindings{}, o));
-        cb->commit();
-        cb->waitUntilCompleted();
-        CHECK(cb->status() == CommandBuffer::kCompleted);
-        const auto s1 = r.fake->stats();
-        CHECK_EQ(s1.faults, 0u);
-        if (s1.faults != 0) std::printf("       %s\n", s1.lastFault.c_str());
-        CHECK_EQ(cb->counts().gmemPasses, 1u);
-        CHECK_EQ(s1.ubwcTileLoads - s0.ubwcTileLoads, p.tiles());
-        CHECK_EQ(s1.ubwcTileStores - s0.ubwcTileStores, p.tiles());
-        CHECK_EQ(s1.draws - s0.draws, 2 * p.tiles());
-        // sampled after: read through its flags, as an image written compressed
-        auto t = target(r);
-        RenderPass tp;
-        tp.color0 = t.get();
-        Sampler smp = nearestClamp();
-        Bindings fsb;
-        fsb.textures = {u.get()};
-        fsb.samplers = {&smp};
-        CHECK(runAll(r, [&](CommandBuffer& c) { CHECK(c.draw(texProgram(), tp, wholeDraw(6), Bindings{}, fsb)); }));
-        const auto s2 = r.fake->stats();
-        CHECK(s2.ubwcSamples - s1.ubwcSamples >= 1u);
-        CHECK_EQ(s2.faults, 0u);
-        if (s2.faults != 0) std::printf("       %s\n", s2.lastFault.c_str());
-    }
-}
 
 // the twin of the test above: the same pass without its loads (gmemLoad off) stores the 0xcd GMEM held, every pixel
 // wrong -- so the coordinates surviving above is the loads' doing, not the model leaving memory alone
@@ -6853,7 +6814,6 @@ TEST(a_pass_whose_like_was_light_is_recorded_for_sysmem_alone) {
 // saying why; 10 draws GMEM alone, the picture the same. HM_DUAL=upstream: both ways every time.
 TEST(a_pass_whose_like_was_steady_is_recorded_one_way) {
     NoDeadFill noDeadFill;   // (redfin hm-int4: its identical draws are counted as recorded, none taken back)
-    if (getenv("HM_DUAL") != nullptr) return;
     for (const auto& [draws, want] : {std::pair<int, uint32_t>{5, 0}, {10, 1}}) {
         Rig r;
         auto t = target(r);
@@ -7155,7 +7115,8 @@ TEST(an_extended_range_surface_is_decoded_after_a_ring_barrier_once_a_buffer) {
 // HM_XR_CHECK compares the rows at completion with those decoded (unchanged here: nothing counted as stale).
 TEST(an_extended_range_surface_is_decoded_at_the_commit) {
     CommandBuffer::setXrGpuForTesting(0);   // (redfin hmv11) the processor's decode, HM_XR_GPU=0
-    struct Back { ~Back() { CommandBuffer::setXrGpuForTesting(-1); } } back;
+    setenv("HM_XR_CHECK", "1", 1);
+    struct Back { ~Back() { unsetenv("HM_XR_CHECK"); CommandBuffer::setXrGpuForTesting(-1); } } back;
     Rig r;
     r.fake->addSurface(32, 64, 16, 256, 0x77333072u);   // 'w30r'
     TextureDesc d;
@@ -7255,7 +7216,7 @@ TEST(an_extended_range_surface_is_decoded_on_the_gpu_before_the_buffer) {
         CHECK_EQ(g1[2] - g0[2], 0u);
         CHECK_EQ(s1[2] - s0[2], 0u);   // no ring barrier
         CHECK_EQ(s1[1] - s0[1], 0u);   // no processor decode
-        CHECK_EQ(r.fake->stats().submits - submits0, 2u);   // the decode's buffer and the drawing one
+        CHECK_EQ(r.fake->stats().submits - submits0, 1u);   // (GPU-37) HM_CHAIN_PRE: decode chained into parent CB's single submit
     } else {
         CHECK_EQ(g1[0] - g0[0], 0u);
         CHECK_EQ(g1[2] - g0[2], 1u);   // fell back
@@ -7739,7 +7700,7 @@ static void ycSampledThroughCopy(int sync) {
         CHECK_EQ(y1[0] - y0[0], 1u);   // one GPU decode for the two draws
         CHECK_EQ(y1[1] - y0[1], 1u);   // in one buffer of its own
         CHECK_EQ(y1[2] - y0[2], 0u);   // nothing on the processor
-        CHECK_EQ(r.fake->stats().submits - submits0, 2u);
+        CHECK_EQ(r.fake->stats().submits - submits0, 1u);   // (GPU-37) HM_CHAIN_PRE: chained into parent CB
         // (hm-int3) the decode buffer's time is the frame's running time, not its queue (the HANG split): never apart
         CHECK(cb->decodeRunningNanoseconds() >= 0 && cb->decodeRunningNanoseconds() <= cb->runningNanoseconds());
     } else {
@@ -8756,59 +8717,6 @@ TEST(cull2_drops_dirty_rect_fills_under_a_scissored_whole_cover) {
     CHECK_EQ(c.delta(0), 4u);
 }
 
-// (GPU-03) HM_GMEM_COVERED=1: a pass whose first draw is an opaque cover of the whole target is drawn in tiles even with
-// GMEM off for the command buffer (HM_GMEM=0), and its target is not loaded into them (stored once a tile); the pass's
-// later blended draws are tiled too. Not for a blended first draw, a cover of part of the target, or with the switch off.
-TEST(gmem_covered_tiles_a_pass_whose_first_draw_covers_it_without_loading) {
-    struct Env {
-        explicit Env(const char* v) { setenv("HM_GMEM_COVERED", v, 1); }
-        ~Env() { unsetenv("HM_GMEM_COVERED"); }
-    };
-    auto run = [](int firstKind, uint32_t* gmemPasses, FakeGpu::Stats* st) {
-        CullRig c;
-        c.o.gmem = true;
-        Program cover = CullRig::lph("cover"), blend = CullRig::lph("layer");
-        blend.blend.enabled = true;
-        blend.blend.srcRgb = blend.blend.srcAlpha = 1;   // one, one-minus-source-alpha: CoreAnimation's source-over
-        blend.blend.dstRgb = blend.blend.dstAlpha = 5;
-        const uint64_t before = coveredPasses();
-        auto cb = c.r.queue->commandBuffer();
-        cb->setGmem(false);   // HM_GMEM=0
-        const Program& first = firstKind == 1 ? blend : cover;
-        const Bindings fb = firstKind == 2 ? c.rect(-1, -1, 0, 1) : c.rect(-1, -1, 1, 1);
-        CHECK(cb->draw(first, c.pass, wholeDraw(6), fb, Bindings{}, c.o));
-        CHECK(cb->draw(blend, c.pass, wholeDraw(6), c.rect(-0.5f, -0.5f, 0.5f, 0.5f), Bindings{}, c.o));
-        CHECK(cb->draw(blend, c.pass, wholeDraw(6), c.rect(-1, -1, 1, 1), Bindings{}, c.o));
-        cb->commit();
-        cb->waitUntilCompleted();
-        CHECK(cb->status() == CommandBuffer::kCompleted);
-        *gmemPasses = cb->counts().gmemPasses;
-        *st = c.r.fake->stats();
-        CHECK_EQ(st->faults, 0u);
-        return coveredPasses() - before;
-    };
-    uint32_t gp = 0;
-    FakeGpu::Stats st;
-    {
-        Env e("1");
-        render::reloadDrawEnvForTesting();
-        CHECK(gmemCoveredOn());
-        CHECK_EQ(run(0, &gp, &st), 1u);
-        CHECK_EQ(gp, 1u);
-        CHECK(st.tiles > 0);
-        CHECK_EQ(st.tileLoads, 0u);            // the cover's attachment is not loaded
-        CHECK_EQ(st.tileStores, st.tiles);     // and stored once a tile
-        CHECK_EQ(st.draws, 3 * st.tiles);      // every draw replayed in every tile
-        CHECK_EQ(run(1, &gp, &st), 0u);  // a blended first draw: sysmem
-        CHECK_EQ(gp, 0u);
-        CHECK_EQ(run(2, &gp, &st), 0u);  // a cover of half the target: sysmem
-        CHECK_EQ(gp, 0u);
-    }
-    render::reloadDrawEnvForTesting();
-    CHECK(!gmemCoveredOn());
-    CHECK_EQ(run(0, &gp, &st), 0u);   // the switch off: sysmem, as HM_GMEM=0 says
-    CHECK_EQ(gp, 0u);
-}
 
 // A reader between the victim and the cover that writes an attachment the cover leaves keeps the victim: tri_mrt into
 // colours 0 and 1 with a framebuffer fetch (every level), or blending into colour 1 (levels 1-2; at 3 blending reads
@@ -9858,4 +9766,353 @@ TEST(stencil_and_depth_without_attachment_match_disabled_draws) {
     refused(r2, prog, colorOnly2, badSt,
             "a stencil face of compare 9 and operations 0 / 0 / 2: MTLCompareFunction and MTLStencilOperation run 0 to 7");
     render::setNotice(nullptr);
+}
+
+
+// --- (GPU-33) HM_PASS_HOIST=1 & HM_CLEAR_DCE=1 ---------------------------------------------------------------------------
+
+namespace {
+struct HoistDceEnv {
+    HoistDceEnv(int /*hoist*/, int dce, const char* cull = nullptr) {
+        CommandBuffer::setPassModesForTesting(1, 1, 1);
+        CommandBuffer::setClearDceForTesting(dce);
+        if (cull != nullptr) {
+            setenv("HM_CULL", cull, 1);
+            render::reloadDrawEnvForTesting();
+        }
+    }
+    ~HoistDceEnv() {
+        CommandBuffer::setClearDceForTesting(-1);
+        CommandBuffer::setPassModesForTesting(-1, -1, -1);
+        unsetenv("HM_CULL");
+        render::reloadDrawEnvForTesting();
+    }
+};
+}  // namespace
+
+
+
+
+
+TEST(gpu33_clear_dce_shrinks_and_nops_memoryless_color1) {
+    HoistDceEnv env(0, 1);
+    NoDeadFill noDeadFill;
+    Rig r;
+    auto c0 = target(r, 128, 128, kTextureUsageRenderTarget | kTextureUsageRead);
+    auto c1 = target(r, 128, 128, kTextureUsageRenderTarget | kTextureUsageRead);
+    c1->setMemoryless(true);
+    Sampler smp = nearestClamp();
+    render::Options o;
+    o.gmem = false;
+
+    // Color1-only writer program (like attachment_clear_frag_lph with path_blit_vert_lph)
+    Program c1Clear{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "c1_clear"};
+    c1Clear.blend.writeMask = 0x0;
+    c1Clear.moreBlend[0].writeMask = 0xf;
+    c1Clear.vs.k.name = "path_blit_vert_lph";
+
+    // Reader program: writes color0 and fbReads color1 ([[color(1)]])
+    Program c1Read{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "c1_read"};
+    c1Read.fs.k.textures[0].fbTarget = 2;   // color attachment 1 (n + 1)
+
+    // path_blit_vert_lph geometry buffers: full 128x128 rect through pixel-to-NDC transform
+    std::string why;
+    auto rb = newBuffer(*r.gpu, 16, &why);
+    auto mb = newBuffer(*r.gpu, 64, &why);
+    CHECK(rb != nullptr && mb != nullptr);
+    const float r4[4] = {0.0f, 0.0f, 128.0f, 128.0f};
+    const float m[16] = {2.0f / 128.0f, 0, 0, 0, 0, -2.0f / 128.0f, 0, 0, 0, 0, 1, 0, -1.0f, 1.0f, 0, 1};
+    memcpy(rb->contents(), r4, sizeof r4);
+    memcpy(mb->contents(), m, sizeof m);
+    Bindings pbVs;
+    pbVs.buffers = {Binding{rb.get(), 0}, Binding{rb.get(), 0}, Binding{mb.get(), 0}};
+
+    Draw clearDraw = wholeDraw(4, 128, 128);
+    clearDraw.primitive = Primitive::kTriangleStrip;
+    clearDraw.scissor = Scissor{0, 0, 128, 128};
+
+    // 1. Full-screen color1 clear before small [20..52, 30..62] fbRead -> scissor shrunk in-place
+    {
+        uint64_t s0[6], s1[6];
+        hoistDceStats(s0);
+        RenderPass rp;
+        rp.color0 = c0.get();
+        rp.load = LoadAction::kClear;
+        rp.store = StoreAction::kStore;
+        rp.more[0].texture = c1.get();
+        rp.more[0].load = LoadAction::kDontCare;
+        rp.more[0].store = StoreAction::kDontCare;
+
+        Draw readDraw = wholeDraw(3, 128, 128);
+        readDraw.scissor = Scissor{20, 30, 32, 32};
+
+        RenderPass rpLoad = rp;
+        rpLoad.load = LoadAction::kLoad;
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(c1Clear, rp, clearDraw, pbVs, Bindings{}, o));
+        CHECK(cb->draw(c1Read, rpLoad, readDraw, Bindings{}, Bindings{}, o));
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+        hoistDceStats(s1);
+
+        if (r.fake->stats().faults != 0u) std::printf("       lastFault1: %s\n", r.fake->stats().lastFault.c_str());
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(r.fake->stats().loadsDropped, 0u);
+        CHECK_EQ(cb->counts().clearsShrunk, 1u);
+        CHECK_EQ(cb->counts().clearsNoped, 0u);
+        // Saved pixels = 128*128 - 32*32 = 15360
+        CHECK_EQ(s1[5] - s0[5], uint64_t(128 * 128 - 32 * 32));
+        // Final draw's scissor is still [20, 30, 51, 61]
+        CHECK_EQ(r.fake->stats().lastDraw.screenScissor[0], 20u);
+        CHECK_EQ(r.fake->stats().lastDraw.screenScissor[1], 30u);
+        CHECK_EQ(r.fake->stats().lastDraw.screenScissor[2], 51u);
+        CHECK_EQ(r.fake->stats().lastDraw.screenScissor[3], 61u);
+    }
+
+    // 2. Unread color1 clear + unread initial LoadAction::kClear on memoryless color1 -> both CP_NOP'd
+    {
+        RenderPass rp;
+        rp.color0 = c0.get();
+        rp.load = LoadAction::kClear;
+        rp.store = StoreAction::kStore;
+        rp.more[0].texture = c1.get();
+        rp.more[0].load = LoadAction::kClear;
+        rp.more[0].store = StoreAction::kDontCare;
+
+        const uint32_t beforeDraws = r.fake->stats().draws;
+        const uint32_t beforeFills = r.fake->stats().fills;
+        RenderPass rpLoad = rp;
+        rpLoad.load = LoadAction::kLoad;
+        rpLoad.more[0].load = LoadAction::kLoad;
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(c1Clear, rp, clearDraw, pbVs, Bindings{}, o));
+        CHECK(cb->draw(flatProgram(), rpLoad, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(cb->counts().clearsShrunk, 0u);
+        CHECK_EQ(cb->counts().clearsNoped, 2u);            // 1 draw + 1 initial LoadAction::kClear blit
+        CHECK_EQ(r.fake->stats().draws - beforeDraws, 1u);  // only flatProgram drew
+        CHECK_EQ(r.fake->stats().fills - beforeFills, 1u);  // only c0 clear ran, c1 clear CP_NOP'd
+    }
+
+    // 3. color1 bound as a sampled texture (readsFull): NOT shrunk or CP_NOP'd even if sampler draw is scissored
+    {
+        RenderPass rp;
+        rp.color0 = c0.get();
+        rp.load = LoadAction::kClear;
+        rp.store = StoreAction::kStore;
+        rp.more[0].texture = c1.get();
+        rp.more[0].load = LoadAction::kDontCare;
+        rp.more[0].store = StoreAction::kDontCare;
+
+        Draw sampDraw = wholeDraw(3, 128, 128);
+        sampDraw.scissor = Scissor{20, 30, 32, 32};
+        Bindings fsReadC1;
+        fsReadC1.textures = {c1.get()};
+        fsReadC1.samplers = {&smp};
+
+        RenderPass rpLoad = rp;
+        rpLoad.load = LoadAction::kLoad;
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(c1Clear, rp, clearDraw, pbVs, Bindings{}, o));
+        CHECK(cb->draw(texProgram(), rpLoad, sampDraw, Bindings{}, fsReadC1, o));
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(cb->counts().clearsShrunk, 0u);
+        CHECK_EQ(cb->counts().clearsNoped, 0u);
+    }
+}
+
+TEST(gpu35_fetch_barrier_and_c0_clear_dce) {
+    struct EnvGuard {
+        const char* keys[6] = {"HM_FETCH_LIGHT", "HM_FETCH_ORDER", "HM_BARRIER_LIGHT", "HM_CLEAR_DCE", "HM_CULL", "HM_GMEM"};
+        std::string prev[6];
+        bool had[6] = {};
+        EnvGuard() {
+            for (int i = 0; i < 6; i++) {
+                if (const char* e = getenv(keys[i]); e != nullptr) { had[i] = true; prev[i] = e; }
+            }
+        }
+        ~EnvGuard() {
+            for (int i = 0; i < 6; i++) {
+                if (had[i]) setenv(keys[i], prev[i].c_str(), 1);
+                else unsetenv(keys[i]);
+            }
+            render::reloadDrawEnvForTesting();
+        }
+    } guard;
+
+    NoDeadFill noDeadFill;
+    setenv("HM_GMEM", "0", 1);
+    setenv("HM_CULL", "2", 1);
+    setenv("HM_CLEAR_DCE", "2", 1);
+    setenv("HM_FETCH_LIGHT", "1", 1);
+    setenv("HM_FETCH_ORDER", "3", 1);
+    setenv("HM_BARRIER_LIGHT", "1", 1);
+    render::reloadDrawEnvForTesting();
+
+    // 1. HM_BARRIER_LIGHT=1 drops CP_WAIT_REG_MEM from encodeBarrier()
+    {
+        pm4::Stream sLight, sFull;
+        render::encodeBarrier(sLight, 0x1000, true, false);
+        setenv("HM_BARRIER_LIGHT", "0", 1);
+        render::reloadDrawEnvForTesting();
+        render::encodeBarrier(sFull, 0x1000, true, false);
+        setenv("HM_BARRIER_LIGHT", "1", 1);
+        render::reloadDrawEnvForTesting();
+
+        auto countWaitRegMem = [](const pm4::Stream& st) {
+            uint32_t n = 0;
+            const auto& w = st.words();
+            for (size_t i = 0; i < w.size();) {
+                const pm4::Header h = pm4::decode(w[i]);
+                if (h.kind == pm4::Header::kBad) break;
+                if (h.kind == pm4::Header::kCommand && h.opcode == a6xx::CP_WAIT_REG_MEM) n++;
+                i += 1 + h.count;
+            }
+            return n;
+        };
+        CHECK_EQ(countWaitRegMem(sLight), 0u);
+        CHECK(countWaitRegMem(sFull) >= 1u);
+    }
+
+    // 2. HM_FETCH_LIGHT=1 + HM_FETCH_ORDER=3 on UBWC target: disjoint scissored fbRead elides barrier, overlapping emits barrier
+    {
+        Rig r;
+        auto c0 = target(r, 256, 256, kTextureUsageRenderTarget | kTextureUsageRead);
+        CHECK(c0 != nullptr);
+        if (c0 != nullptr) {
+            Program fbProg{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "fb_read"};
+            Program wrProg = flatProgram();
+            wrProg.fs.k.constlen = fbProg.fs.k.constlen;
+
+            RenderPass rp{};
+            rp.color0 = c0.get();
+            rp.load = LoadAction::kClear;
+            rp.store = StoreAction::kStore;
+            RenderPass rpLoad = rp;
+            rpLoad.load = LoadAction::kLoad;
+
+            uint64_t fc0[3] = {}, fc1[3] = {};
+            render::fetchCounts(fc0);
+
+            Draw dWrite = wholeDraw(3, 256, 256);
+            dWrite.scissor = Scissor{0, 0, 32, 32};
+            Draw dDisjoint = wholeDraw(3, 256, 256);
+            dDisjoint.scissor = Scissor{192, 192, 32, 32};
+            Draw dOverlap = wholeDraw(3, 256, 256);
+            dOverlap.scissor = Scissor{0, 0, 32, 32};
+
+            render::Options o;
+            o.gmem = false;
+            auto cb = r.queue->commandBuffer();
+            CHECK(cb->draw(fbProg, rp, dDisjoint, Bindings{}, Bindings{}, o));
+            CHECK(cb->draw(wrProg, rpLoad, dWrite, Bindings{}, Bindings{}, o));
+            CHECK(cb->draw(fbProg, rpLoad, dDisjoint, Bindings{}, Bindings{}, o));
+            CHECK(cb->draw(fbProg, rpLoad, dOverlap, Bindings{}, Bindings{}, o));
+            cb->encoderEnd();
+            cb->commit();
+            cb->waitUntilCompleted();
+            render::fetchCounts(fc1);
+
+            if (r.fake->stats().faults != 0u) std::printf("       gpu35_fetch lastFault: %s\n", r.fake->stats().lastFault.c_str());
+            CHECK(cb->status() == CommandBuffer::kCompleted);
+            CHECK_EQ(r.fake->stats().faults, 0u);
+            // 1st fbRead (after clear): barrier; 2nd fbRead (disjoint from [0..32]): elided; 3rd fbRead (overlaps [0..32]): barrier
+            CHECK_EQ(fc1[0] - fc0[0], 2u);
+            CHECK_EQ(fc1[1] - fc0[1], 1u);
+        }
+    }
+
+    // 3. HM_CLEAR_DCE=2: full-target opaque fixed_vert_lph_spc cover CP_NOPs color0 LoadAction::kClear,
+    //    while a surviving blended draw keeps LoadAction::kClear intact.
+    {
+        Rig r;
+        auto c0 = target(r, 128, 128, kTextureUsageRenderTarget | kTextureUsageRead);
+        CHECK(c0 != nullptr);
+
+        Program cov = flatProgram();
+        cov.vs.k.name = "fixed_vert_lph_spc";
+        cov.vertexDescriptor.attributes[0].format = VertexFormat::kFloat4;
+        cov.vertexDescriptor.attributes[0].offset = 0;
+        cov.vertexDescriptor.attributes[0].bufferIndex = 0;
+        cov.vertexDescriptor.layouts[0].stride = 16;
+
+        const float verts[16] = {
+            0.0f, 0.0f, 0.0f, 1.0f,
+            128.0f, 0.0f, 0.0f, 1.0f,
+            0.0f, 128.0f, 0.0f, 1.0f,
+            128.0f, 128.0f, 0.0f, 1.0f,
+        };
+        const float mat[16] = {
+            2.0f / 128.0f, 0, 0, 0,
+            0, -2.0f / 128.0f, 0, 0,
+            0, 0, 1, 0,
+            -1.0f, 1.0f, 0, 1.0f,
+        };
+        std::string why;
+        auto vb = newBuffer(*r.gpu, sizeof(verts), &why);
+        auto mb = newBuffer(*r.gpu, sizeof(mat), &why);
+        CHECK(vb != nullptr && mb != nullptr);
+        memcpy(vb->contents(), verts, sizeof(verts));
+        memcpy(mb->contents(), mat, sizeof(mat));
+        Bindings vsB;
+        vsB.buffers = {Binding{vb.get(), 0}, Binding{mb.get(), 0}};
+
+        Draw covDraw = wholeDraw(4, 128, 128);
+        covDraw.primitive = Primitive::kTriangleStrip;
+
+        RenderPass rp{};
+        rp.color0 = c0.get();
+        rp.load = LoadAction::kClear;
+        rp.store = StoreAction::kStore;
+
+        const uint32_t fillsBefore = r.fake->stats().fills;
+        render::Options o;
+        o.gmem = false;
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(cov, rp, covDraw, vsB, Bindings{}, o));
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(cb->counts().clearsNoped, 1u);
+        CHECK_EQ(r.fake->stats().fills - fillsBefore, 0u);
+
+        // Negative case: surviving blended draw (partial scissor cover does not hide it) -> color0 clear NOT CP_NOP'd
+        Program blendProg = flatProgram();
+        blendProg.blend.enabled = true;
+        blendProg.blend.srcRgb = 4;   // MTLBlendFactorSourceAlpha
+        blendProg.blend.dstRgb = 5;   // MTLBlendFactorOneMinusSourceAlpha
+
+        Draw partCov = covDraw;
+        partCov.scissor = Scissor{0, 0, 64, 64};
+
+        RenderPass rpLoad = rp;
+        rpLoad.load = LoadAction::kLoad;
+        const uint32_t fillsBefore2 = r.fake->stats().fills;
+        auto cb2 = r.queue->commandBuffer();
+        CHECK(cb2->draw(blendProg, rp, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
+        CHECK(cb2->draw(cov, rpLoad, partCov, vsB, Bindings{}, o));
+        cb2->encoderEnd();
+        cb2->commit();
+        cb2->waitUntilCompleted();
+
+        CHECK(cb2->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(cb2->counts().clearsNoped, 0u);
+        CHECK_EQ(r.fake->stats().fills - fillsBefore2, 1u);
+    }
 }

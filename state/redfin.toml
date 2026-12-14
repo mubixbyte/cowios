@@ -408,12 +408,12 @@ note = "vmd disabled 2026-10-29; job restored into /System/Library/xpc/launchd.p
 
 [[file]]
 path = "/System/Library/xpc/launchd.plist"
-source = "state/files/kmv03/launchd.plist"
-sha256 = "0dbf61856bfa62ce3c0990ed0632e64981f9d03d93104d9b0ce447bb431c9871"
+source = "state/files/net06/launchd.plist"
+sha256 = "93247efa279fbdec5bd3020f6319cb89a57c727213c310783256119a16f12d92"
 mode = "644"
 owner = "0:0"
 restart = "reboot"
-note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-06 - org.iosonpixel.fstypeovr (KMV-07: the kernel reports the root as apfs from mountroot); 2026-12-06 - org.iosonpixel.{wland,btd,sweetlocd,sensdprobe,venusd} (KMV-08: each exited at boot since its work moved into the kernel; binaries kept as fallbacks); 2026-12-06 - CA_HEARTBEAT_RATE=90 from com.apple.backboardd.plist (DSP-08: QuartzCore reads AppleCLCD IOMFBDisplayRefresh.displayMinRefreshInterval natively; CA_FORCE_TIMER=1 kept for A11 ChipID VBL gate); 2026-12-09 - org.iosonpixel.fastrpcd (KMV-03: ADSP FastRPC apps_std VFS listener moved into XNU sweet_adsp.c under kern.sweet_fastrpc_kernel=1; binary kept as fallback)"
+note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-06 - org.iosonpixel.fstypeovr (KMV-07: the kernel reports the root as apfs from mountroot); 2026-12-06 - org.iosonpixel.{wland,btd,sweetlocd,sensdprobe,venusd} (KMV-08: each exited at boot since its work moved into the kernel; binaries kept as fallbacks); 2026-12-06 - CA_HEARTBEAT_RATE=90 from com.apple.backboardd.plist (DSP-08: QuartzCore reads AppleCLCD IOMFBDisplayRefresh.displayMinRefreshInterval natively; CA_FORCE_TIMER=1 kept for A11 ChipID VBL gate); 2026-12-09 - org.iosonpixel.fastrpcd (KMV-03: ADSP FastRPC apps_std VFS listener moved into XNU sweet_adsp.c under kern.sweet_fastrpc_kernel=1; binary kept as fallback); 2026-12-11 - com.apple.fairplayd.H2 (DSP-16: main kernel has no FairPlayIOKit driver; leaving the job registered crash-looped every 10 s and queued MIG requests forever, deadlocking lockdownd -> accountsd -> Notes -> SpringBoard transactions and locationd -> Wikipedia); 2026-12-14 - BT_HCI_TRANSPORT from com.apple.bluetoothd (NET-06: native Skywalk com.apple.uart.sk.bluetooth kernel pipe in sweet_btbridge.c; POSIX com.apple.uart.bluetooth kept as fallback)"
 
 [[file]]
 path = "/var/local/bin/a2s"
@@ -444,13 +444,13 @@ sha = "f0602dcaad"
 
 [[file]]
 path = "/var/local/bin/bluetool"
-source = "builds/userland/a93b1bb86943466b57716125a619cf948a86e50e-a93b1bb869/bluetool"
-sha256 = "7633bf84bd1f11f4909e6d9500f0371cf118e3ece2e843789d8bb66314e6b6ad"
+source = "builds/userland/task_NET-06-c9aad84b28/bluetool"
+sha256 = "4901b13f7e64bdaad50fcf54afb7ba542fe5125281a944c0ecc046a5b52688fe"
 mode = "755"
 owner = "0:0"
 target = "userland"
-ref = "a93b1bb86943466b57716125a619cf948a86e50e"
-sha = "a93b1bb869"
+ref = "task/NET-06"
+sha = "c9aad84b28"
 
 [[file]]
 path = "/var/local/bin/btd-bridge"
@@ -689,13 +689,13 @@ restart = "sweetmon"
 
 [[file]]
 path = "/var/local/bin/sweettrace"
-source = "builds/userland/ws-gpuperf-07a86585ac/sweettrace"
-sha256 = "ecd2ccd5e815758c6c6f306df6924b986eef1e76c8988315603d0cdf4ed2857f"
+source = "builds/userland/main-0526238d85/sweettrace"
+sha256 = "e712acb7491fa72366fc243049ff15eb40e67bfdbd0d55897fab731bac3f4cab"
 mode = "755"
 owner = "0:0"
 target = "userland"
-ref = "ws-u-lab"
-sha = "d9a9c25217"
+ref = "main"
+sha = "0526238d85"
 
 [[file]]
 path = "/var/local/bin/toybox"
@@ -1015,28 +1015,28 @@ files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
-source = "builds/userland/task_KMV-09-742c21fa03/RedwoodAudio.driver"
+source = "builds/userland/task_KMV-09-82df49be35/RedwoodAudio.driver"
 target = "userland"
 ref = "task/KMV-09"
-sha = "742c21fa03"
-note = "2026-12-10 (KMV-09 Piece A): drop vtvenc.dylib dlopen from inject_media.c (rely on native ExampleIPB.videoencoder) and fix venus_up() to check kern.sweet_venus_on + kern.sweet_venus_kernel (or venusd.sock). Previous a60649e767 (KMV-11)."
+sha = "82df49be35"
+note = "2026-12-14 (KMV-09 Piece C): audio_plugin.c stands down (0 devices) when kern.sweet_ioaudio2=1 so kernel IOAudio2Device owns Speaker/Hawking/Actuator/Codec/Baseband Voice while inject_media.c/camera stay active. Previous 742c21fa03 (KMV-09 Piece A)."
 restart = "mediaserverd"
 CFBundleIdentifier = "com.redwood.audio"
 CFBundleVersion = "1"
-files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "418bd07bef4e57174179bfbc2d2be1347ff7a08bc77541c2cf33f0f3d49cb3c4", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
+files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "08ec8f1e1860a68253b819f591f70b3fbe5339947acf9c246622a4a0f915f66d", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"
-source = "builds/hmetal-mesa/ws-hm-tripfilter-00b6839c11/bench/SweetMetal2-shim.bundle"
+source = "builds/hmetal-mesa/task_PWR-14-07c5ddf506/bench/SweetMetal2-shim.bundle"
 target = "hmetal-mesa"
-ref = "00b6839c110de727b44c50e442c41fd6ac0218b0"
-sha = "00b6839c11"
-note = "2026-11-20: dispatcher from redfin-int 00b6839 (= ws-hm-tripfilter): a crash counts toward the crash trip only if Metal/GPU code (incl. QuartzCore, owner OK) is on the crashing thread or in lastExceptionBacktrace; others get a 'crash not counted' line in fallback.log; /var/local/hmetal/trip-any = old rule. Cause: 11-19 23:10Z mediaserverd tripped on Camera video-recording crashes (CMCapture, not Metal). All 3 files match the source build. Before: 2026-11-19 final: the Metal dispatcher (m2shim) from redfin-int 3f95250 = ws-hm-fallback: every fallback explains itself (trips/NAME.why, fallback.log), restarts on purpose (sweetctl intent) do not trip; pa snap metal line / pa fallback. All 3 files match the source build."
+ref = "task/PWR-14"
+sha = "07c5ddf506"
+note = "2026-12-14 (PWR-14): rebuilt m2shim dispatcher (skip reportless SIGKILL false trips on non-backboardd daemons). Previous 7188cec479 (GPU-40)."
 restart = "backboardd"
 CFBundleIdentifier = "org.iosonpixel.SweetMetal2"
 CFBundleShortVersionString = "0.3-hm-int3"
 CFBundleVersion = "1"
-files = { "Info.plist" = "03dce88dc98d5e133f52951cb2dbd7b155ce477a882e843ea37495ac650c1d38", SweetMetal2 = "10acb17386d64c9f7a409f1f7a8cefc37ab67187df40585fba987c9ca81598ce", "_CodeSignature/CodeResources" = "0069cb81b167747c1e5b0b162bf1a670ecba22a273ca3aa98097465ae8d10ed3" }
+files = { "Info.plist" = "03dce88dc98d5e133f52951cb2dbd7b155ce477a882e843ea37495ac650c1d38", SweetMetal2 = "f4bf902a7126f75dceb64fa3bd25373c02f5c8b898275317e325f691c2a09029", "_CodeSignature/CodeResources" = "76038d20b0ca71464deeb31ec029fb936e6f53f0d97555ac4f43c2fac26b23a7" }
 
 [[bundle]]
 path = "/var/local/disabled/SyncBundles/AirFair.syncBundle"
@@ -1046,27 +1046,27 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/main-ac54ca74c3/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-41-1eeb842171/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "main"
-sha = "ac54ca74c3"
-note = "2026-12-10 (GPU-26): CommandBuffer::xrRedirectCompute() fixes HDR10 dark/orange cast in CoreAnimation hdr10_packed420_cif10 compute pass (0.0% neg pixels on rtr-0057) + native in-place format 500 (FMT6_R8_G8B8_2PLANE_420_UNORM + chroma siting) and P010 (R16Unorm + RG16Unorm plane views) via NIR lowerYcbcrTex() (cache format 6->7, idle YCbCr copy pool dropped, HM_YCBCR=decode fallback kept); host 437/437+18/18+221/221 A635/A620, ir3sweep 135/141; live phone checks & visual glance tracked in RES-03. Previous c71302ae68 (GPU-27)."
+ref = "task/GPU-41"
+sha = "1eeb842171"
+note = "2026-12-14 (GPU-41): allow non-backboardd -[CAMetalLayer setPixelFormat:] callers to see supportsExtendedXR10Formats=YES and enable 550/551 per process (fixing PencilKit/Notes SIGABRT without changing backboardd 90 Hz UBWC scanout), add own-memory two-plane RGB10A8_2P_XR10(_sRGB) allocation in Texture::make/plan (fixing PencilKit 2436x1125 offscreen canvas refusal), and fix GPU pool background reclamation (hakios_metal_device_trim trims queues for that GPU, CommandQueue::trim(true) drops all idle command stream BOs instead of keeping 8, and UIApplicationDidEnterBackgroundNotification always purges+trims before suspension). Verified: 446/446 Mesa a620 + 18/18 transport + 222/222 e2e, Notes PencilKit drawing visually verified (0 crashes, 0 refusals, 0 env hacks), Apple Maps background trim 51.79 MiB (was 13.47 MiB). Previous 7188cec479 (GPU-40)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "6689314cb51845f7114c2b5394e5f2eacca4cb40994ced6495da2cc741327bac", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "65a35f5db54614aead332be95ae6046fe87dc1e889be76a51094a7ba7a3e775a" }
+files = { HakiosMetal = "1b894bf2409fcea6fc3afad500f58b4438891345188d4f58953029fa95b1a5a5", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "c1cd51e0d90c1f0ab865aa0a4f152df641df269ea93bbfda6a803af9f883b92f" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
-source = "builds/metal2/da1d8a3bf8542d5db1e29ae6c70b7816cd3fde87-da1d8a3bf8/SweetMetal2.bundle"
+source = "builds/metal2/task_PWR-14-af0c8bebb1/SweetMetal2.bundle"
 restart = "backboardd"
 CFBundleIdentifier = "org.iosonpixel.SweetMetal2"
 CFBundleShortVersionString = "0.1"
 CFBundleVersion = "1"
-files = { "Info.plist" = "82f7230b96029d524d5b34207b4519d485e2d79cd72e8502551b59783c7c5914", SweetMetal2 = "095ce048f6c0b90dcac54e781daa90eb4f1e3c99a698cb7474b2d0cd93e05c7c", "_CodeSignature/CodeResources" = "36cf4d56011e1d861de889da837b965b836af4e79711913841b83a6206fa9f07", "libvulkan_freedreno.dylib" = "f158ab2a86c78be63a8a7825fc60e10586f903028bb5eb8e2b2fdd56092d190b" }
-note = "every installed file matches the source build"
+files = { "Info.plist" = "82f7230b96029d524d5b34207b4519d485e2d79cd72e8502551b59783c7c5914", SweetMetal2 = "1a36f30fa8f2e7cbbface26968cc24bc07bb9f16d85310096858086304e372e4", "_CodeSignature/CodeResources" = "ac319c5cf5ee32ae3d97a816541b3d0e4b8e543748efaba3cfe162d06c656e70", "libvulkan_freedreno.dylib" = "bffd3c4163d9772d8b2f4d11307d23d3079cb27fad87374c9eb55e1b53272060" }
+note = "2026-12-14 (PWR-14): rebuilt SweetMetal2 (+NBCommandBuffer -userDictionary, +NBQueue GPUPriority SPI, +NBLibrary pipelineLibrary, mask Apple SPI MTLResourceOptions bits 16..23). Previous da1d8a3bf8."
 target = "metal2"
-ref = ""
-sha = "da1d8a3bf8"
+ref = "task/PWR-14"
+sha = "af0c8bebb1"
 
 [[bundle]]
 path = "/var/local/fpc/ta"
@@ -1334,110 +1334,48 @@ restart = "backboardd"
 [[flag]]
 path = "/var/local/hmetal/env"
 content = """
-# /var/local/hmetal/env (hm-int3): read by the dispatcher (bench/m2shim.m) in every process it puts on hakios-metal.
-# KEY=V        backboardd's
-# *:KEY=V      every hakios-metal process (backboardd too)
-# NAME:KEY=V   the process NAME (getprogname)
-# Keys HAKIOS_METAL_* and HM_* only. Applied in file order, the last one wins.
-# Only the switches that differ from the build's compiled default are set here; the commented lines are opt-ins.
+# /var/local/hmetal/env (GPU-36 cleaned): read by m2shim in every HakiosMetal process.
+# KEY=V        backboardd only
+# *:KEY=V      every HakiosMetal process (backboardd too)
+# NAME:KEY=V   process NAME (getprogname)
+# Proven global features are compiled defaults since GPU-36 (HM_CULL=2, HM_DEADFILL=2, HM_PLUG_FAST=1,
+# HM_DRAW_SKIP=all, HM_NOUC=1, HM_XR_REUSE=1, HM_BLEND_OPT=1, HM_PASS_FLUSH=lazy, HM_PASS_STATIC=1,
+# HM_PASS_MERGE=1, HM_FETCH_ORDER=1, HM_GMEM=auto, HM_MEMLESS=1, HM_UBWC_MEMLESS=1, HM_SCRATCH_FOLD=1,
+# HM_ZERO_UNBOUND=1, HM_CA_B3A8=1, HM_CB_PAD=2, HM_FS_WAVE64_NOTEX=1, HAKIOS_METAL_LISTING=0, HM_XR_CHECK=0).
 
-# backboardd: as on the phone since var12, HM_TRACE now off (1: on; the log rotates at 16 MB -> bbd-hm.log.1)
-HAKIOS_METAL_CA_PICK=exact
-HM_CB_PAD=2
-HM_UBWC_RT=0
-HM_TRACE=0
-HM_DENY=A2Xghfc
-HM_HANG_BLAME=1
-
-# CoreAnimation prefs the dispatcher sets in every hakios-metal process (0 = set false, as SweetMetal2 does; 1 = CA's own)
+# Global CoreAnimation prefs & telemetry
 *:HM_CA_DEEP_FB=0
 *:HM_CA_FB_COMPRESSION=0
 *:HM_CA_IOSURFACE_COMPRESSION=0
-
-# (hm-int3) the stage cache's check, for the first days on cache format 2: one stage or kernel in 20 read from the
-# cache, the memo or a seed compiled again in the background and compared (\"hm-cache: verify ok N of M\" / \"STALE\").
-# Back to 0 (the compiled default, off) once no STALE line has shown for a few days.
-*:HM_CACHE_VERIFY=20
-
-# (hm-int3) the pre-warm (compiled default 1 in every process that loads QuartzCore's library) in backboardd alone: since
-# hm-int2 every process is on hakios-metal, and N apps re-compiling the same manifests at once after a format change is
-# N times the work for one cache. The other processes find the stages backboardd made.
+*:HM_POOL_LOG=30
 *:HM_PREWARM=0
 HM_PREWARM=1
 
-# ---- opt-ins and switches at their compiled default (uncomment to change) ----
-# two-plane YCbCr ('420f'/'420v') surfaces: native = decoded on the GPU by ycbcr_decode (default); cpu = the processor copy
-#*:HM_YCBCR=cpu
-# an unseen configuration of a denied uber shader specialised on the queue, its draws left out meanwhile (default 0: waited for)
-#HM_SPEC_ASYNC=1
-# fold CA's constant scratch config struct (default 0). Part of the cache key: turning it on compiles every stage again
-#HM_SCRATCH_FOLD=1
-# the \"compile: pipeline ...\" wall/CPU lines (default: on with HM_PROF>=1)
-#HM_COMPILE_LOG=1
-# the pre-warm's start, seconds after QuartzCore's library is loaded (default 60)
-#HM_PREWARM_DELAY=60
-# ca-prof (default off; was on with HM_TRACE)
-#HM_CA_PROF_US=25000
-# the HANG trace: queued + running split, buffers that only queued skipped (default 1; 0: every slow buffer as before)
-#HM_HANG_EXEC=0
-# the cache key: format (default: HAKIOS_METAL_CACHE_FORMAT + the Mesa id) | build (the old key: empty after any core change)
-#HM_CACHE_KEY=build
-*:HM_POOL_LOG=30
-
-# (GPU-14) tolerate unbound optional non-vertex constant/device buffer slots (SceneKit Measure, CoreML mediaanalysisd)
-*:HM_ZERO_UNBOUND=1
-
-# j1115 (2026-11-15): ws-hm-ubwc2 compressed render targets, folder-backdrop clean, -0.3 ms/fr pages, -0.6 cc
-# 2026-11-26: OFF again. This later line overrode the HM_UBWC_RT=0 at the top, so UBWC render targets stayed on; Gemini
-# traced the Control Center slider striping / App Library search-bar artefacts / dock flicker to UBWC_RT=1 (+ CA compression).
-HM_UBWC_RT=0
-
-
-# k5-1115 App Library: CA b3a8 surfaces (MTLGPUFamilyApple3 answer)
-*:HM_CA_B3A8=1
-
-# k10-1116 profiling
-
-# 2026-12-04 (GPU-11): proven safe backboardd switches promoted globally (*:) so Maps, Safari, and all native Metal apps benefit.
-*:HM_CULL=2
-*:HM_DEADFILL=2
-*:HM_PLUG_FAST=1
-*:HM_DRAW_SKIP=all
-*:HM_NOUC=1
-*:HM_XR_REUSE=1
-# 2026-11-26 (hm-perf switch stack, Gemini Phase 2 continued; each checked on the phone, see claude/redfin-status-2026-11-25-hm-switch-stack.md).
-# HM_FETCH_ORDER=2 caused the App Library / Control Center diagonal blur split (no barrier after a non-fetching draw): 1 only.
-*:HM_CACHE_VERIFY=0
-*:HM_BLEND_OPT=1
+# backboardd: display scanout, defer, async specialization, scoped UBWC RTs, GPU-35 light barriers & cull
+HM_UBWC_DISPLAY=1
+HM_DEFER=1
+HM_GATE_FLAG=1
+backboardd:HM_SPEC_ASYNC=1
+backboardd:HM_UBWC_RT=1
+backboardd:HM_UBWC_MIN=500x500
+backboardd:HM_UBWC_ZERO=12288
 backboardd:HM_RT_CACHE=32
 backboardd:HM_RT_CACHE_IDLE_S=10
 backboardd:HM_RT_CACHE_SLACK=100
 backboardd:HM_POOL_KEEP_MB=16
-*:HM_XR_VERIFY=0
-*:HM_XR_GPU_VERIFY=0
-*:HM_YCBCR_VERIFY=0
-HM_DEFER=1
-*:HM_PASS_FLUSH=lazy
-*:HM_PASS_STATIC=1
-*:HM_PASS_MERGE=1
-*:HM_FETCH_ORDER=1
-*:HM_GMEM=auto
-HM_GATE_FLAG=1
-# 2026-12-01 (GPU-01) & 2026-12-04 (GPU-11): memoryless attachments kept in tiles and UBWC-compressed globally (*:).
-*:HM_MEMLESS=1
-*:HM_UBWC_MEMLESS=1
-*:HM_SCRATCH_FOLD=1
+backboardd:HM_FETCH_LIGHT=1
+backboardd:HM_FETCH_ORDER=3
+backboardd:HM_BARRIER_LIGHT=1
+backboardd:HM_CLEAR_DCE=2
+backboardd:HM_CULL=3
 
-# 2026-12-06 (GPU-16): Safari / WebKit.GPU on native HakiosMetal.
-# NEVER set HM_CA_B3A8=0 in Safari/WebKit (breaks alpha 'b3a8' tiles: plane 1 A8 stays 0x00 -> invisible UI/controls);
-# kernel sweetsurf10=1 also remaps Safari/WebKit 10-bit XR tile surfaces ('w30r','b3a8') to 1-plane 'BGRA'.
-*:HM_UBWC_RT=0
+# Safari / WebKit.GPU (never set HM_CA_B3A8=0 here)
 com.apple.WebKit.GPU:HM_RT_CACHE=24
 com.apple.WebKit.GPU:HM_RT_CACHE_SLACK=100
 com.apple.WebKit.GPU:HM_RT_CACHE_IDLE_S=10
 com.apple.WebKit.GPU:HM_POOL_KEEP_MB=8
 
-# ui90-xrenc + 2026-12-04 (GPU-11): Maps on native HakiosMetal (GMEM auto,128 + depth; RT_CACHE=64 fits the 42.2 MB MSAA + 14.1 MB depth targets to stop 1.5 GB/s pool thrash/OOM, IDLE_S=10 drops when backgrounded).
+# Maps (GMEM auto,128 + depth; 64 MB RT cache fits 42.2 MB MSAA + 14.1 MB depth)
 Maps:HM_GMEM=auto,128
 Maps:HM_GMEM_DEPTH=1
 Maps:HM_TEX_CACHE_ALL=1
@@ -1447,17 +1385,9 @@ Maps:HM_RT_CACHE_IDLE_S=10
 Maps:HM_POOL_KEEP_MB=8
 Maps:HM_BUF_CACHE=1
 
-HM_UBWC_DISPLAY=1
-
-# Fix CC slider striping + missing bottom + dock flicker: 0fc5f591 HM_TEX_CACHE omits width/height/rowBytes on fbTarget
-*:HM_TEX_CACHE=0
-
-# 2026-11-27 (Photos, p5-photos-gmemd128): its own full-screen 1125x2436 pass (depth/stencil, ~33 draws, 8.4 ms in
-# sysmem) into GMEM: pass GPU time 900 -> ~400 ms per 2 s, on-time frames 56% -> 74%, 4+-vsync frames 16 -> 0.
+# Photos (full-screen 1125x2436 depth/stencil pass into GMEM)
 MobileSlideShow:HM_GMEM=auto,128
 MobileSlideShow:HM_GMEM_DEPTH=1
-# 2026-11-27: the 64x1 xr groups (HM_XR_ROW, build default on) measured neutral (3.84 ms either way): kept at 8x8.
-*:HM_XR_ROW=0
 """
 mode = "755"
 

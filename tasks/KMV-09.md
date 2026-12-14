@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | KMV-09/pi |
 | Branch | `task/KMV-09` (worktree `~/wt/KMV-09`) |
 | Priority | tier 3 of 4 |
@@ -101,3 +101,7 @@ From the 2026-12-06 kernel-completeness audit (`main` `82ba1b25`):
 - 2026-12-10 09:50 owner-sync/pi [rtr-0047 (D63E98B6)]: Owner approval (2026-12-10): Phase 2 GO for Piece A (drop vtvenc.dylib dlopen from inject_media.c, fix stale venusd.sock check in venus_up(), owner OK to retire /var/local/lib/vtvenc.dylib from state/redfin.toml once Piece A is verified) and Piece C (native kernel IOAudio2Device behind kern.sweet_ioaudio2); Piece B (AppleAVE2/AppleAVD) remains NO-GO. Ready for implementation.
 - 2026-12-10 11:46 KMV-09/pi [rtr-0049 (CAC565C8)]: Piece A complete & verified on task/KMV-09 (ec090a76, built task_KMV-09-742c21fa03): removed vtvenc.dylib dlopen from phone/audio/inject_media.c, fixed venus_up() to check ExampleIPB.videoencoder + kern.sweet_venus_on + kern.sweet_venus_kernel (or venusd.sock), updated state/redfin.toml (RedwoodAudio.driver + retired /var/local/lib/vtvenc.dylib). Verified via overlay KMV-09: mediaserverd PID 2976 started cleanly with 0 crashes, zero vtvenc.dylib references; vtenc_test -R -N avc1 (30/30, 34.5 fps) & hvc1 (30/30, 34.8 fps) + Camera 4K30 recording (avc1 3840x2160 45 Mbps, 117/117 frames 30.6 fps, 0 dropped, 0 refused) all encoded natively via ExampleIPB.videoencoder + SweetVenus. Ready for Piece A integration; Piece C (IOAudio2) remains.
 - 2026-12-10 12:58 WAVE1-INT/pi [rtr-0055 (480D9DB8)]: merged Piece A: task/KMV-09 (ec090a76) into main (5a7413d4) & applied state/redfin.toml (RedwoodAudio 418bd07b, ExampleIPB.videoencoder installed, /var/local/lib/vtvenc.dylib retired); verified on rtr-0055 (vtenc_test -R -N 300/300 frames 31.0 fps, 0 errors, 625s smoke clean). Piece C (kernel IOAudio2Device) remains todo.
+- 2026-12-14 13:46 KMV-09/gemini [rtr-0071 (F5BFA842)]: starting
+- 2026-12-14 14:28 KMV-09/gemini [rkmv09b (5E73DC61)]: cold-booting rkmv09c (da0a11ad) with kern.sweet_ioaudio2=1 default on; fallback rtr-0071
+- 2026-12-14 14:40 KMV-09/gemini [rkmv09c (7A281597)]: OWNER ACTION: Piece C (native kernel IOAudio2Device, kern.sweet_ioaudio2=1 default on) implemented and verified on task/KMV-09 (da0a11ad, userland task_KMV-09-82df49be35, booted rkmv09c verified, 600+ s smoke test passed with 0 panics / 0 new crashes). All 5 devices (Speaker, Hawking, Actuator, Codec, Baseband Voice) activate in mediaserverd[27] from cold boot while RedwoodAudio.driver stands down (0 HAL devices, camera/inject_media intact). Verified: Speaker route & tone (0 underflows, MED-06 guard 0 frames limited), standalone & speaker-decoupled Actuator haptics, RT5514P mic path (48 kHz, 0 empty periods), Back & Front Camera, Wi-Fi, Cellular. Ready for owner hands-on listening/haptic/mic/call audio check on rkmv09c before merging task/KMV-09 into main.
+- 2026-12-14 14:47 KMV-09/gemini [rkmv09c (7A281597)]: merged: task/KMV-09 (060180be) into main (f31dffc7); verified on rkmv09c (636 s smoke + owner listening/haptic/mic/call sign-off); kern.sweet_ioaudio2=1 default on, RedwoodAudio.driver stands down (82df49be35), overlay KMV-09 dropped

@@ -107,3 +107,55 @@ Evidence: task/GPU-27 c71302ae68: 1x14x132 RGBA32F 2,162,688->540,672 B, 12x12x3
 ### L26 · 2026-12-10 14:43 · GPU-26/pi · rtr-0057 (C0D7BE00) · observed
 CoreAnimation HDRProcessing hdr10_packed420_cif10 writes linear half4 into w30r (BGR10_XR_sRGB) via a compute kernel; without CommandBuffer::xrRedirectCompute() redirecting compute image writes through the RGBA16Float XrTarget companion + xrEncodeAppend(), raw UNORM10 values (<384) land directly in w30r and decode as negative/crushed-black linear light.
 Evidence: GPU-26 task/GPU-26@a2829bea live rtr-0057 capture logs/gpu26/w30r-p1.bin: dmcurve.py mean out(lin) jumped from -0.50/-0.11/-0.02 to +0.037/+0.245/+0.244 at 1.6/53.5/115.8 nits with 0.0% negative pixels and R/G=1.096 B/G=0.809
+
+### L27 · 2026-12-11 19:31 · GPU-28/claude · rtr-0060 (A58D607E) · observed
+UI micro-stutter on rtr-0060 is mostly backboardd composition cost, not app CPU: of 1845 slipped frames (>=2 vsyncs at 90 Hz) during gestures in a 180 s owner session, 38% had backboardd frame GPU > 1 vsync and 29% backboardd CPU+GPU together > 1 vsync; only 11% were the app not committing. GPU at max DCVS 625 MHz throughout. 98% of render passes run sysmem (bypass); over-budget CBs carry 5.6 full-screen 1125x2436 load/store passes (9.2 ms) vs 2.6 (4.2 ms) in on-time CBs: ~1.6 ms per full-screen pass, so cost scales with the number of full-screen passes CA splits a frame into.
+Evidence: GPU-28 logs/sessions/gpu28-manual-1211-191732 (HM_PERF=0xf: per-encoder WFI inflates GPU times slightly): session-analyse report.txt, gpu/c0*.txt (hm-passes), gpu/frame_causes.json; klog SWEET GPU DCVS 625:~4950 ms per 5 s
+
+### L28 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
+backboardd UBWC offscreen render targets (HM_UBWC_RT=1): large CA blur targets win big, small multi-tap downsamples lose when they sample UBWC (wide-stride taps cross 16x4 blocks: TP L1 miss ~92 -> 100 %). So the floor is HM_UBWC_MIN=500x500 (catches 509x1099); 128x128 regresses the small passes. Shipped in GPU-30 with HM_UBWC_ZERO=12288 and *:HM_UBWC_RT=0 for every other process.
+Evidence: GPU-30 HM_PERF=0xf CC traces (logs/traces/gpu30-{base,ubwc500,ubwc128}-cc): 568x1224 clear/store 1.73 -> 0.60 ms, 1127x2438 5.32 -> 2.91 ms; 144x308 2.03 -> 2.95 ms, 287x615 p90 2.13 -> 3.01 ms; fpsbench gpu30_base -> gpu30_u500 cc on-time 77.6 -> 83.3 %, GPU p95 18.1 -> 16.2 ms (single runs)
+
+### L29 · 2026-12-12 02:22 · GPU-31/claude · rtr-0062 (FEDA2604) · observed
+backboardd frame latency has a CPU stage between CA commit and the GPU: with HM_DEFER=1 the hakios.metal.defer thread records PM4 for ~2x the CA thread time (dq p50 5.0 ms CC / 2.2 ms home pages per frame CB vs enc 2.8 / 0.85 ms), so the kernel submit lands 2.4 / 1.3 ms (p90 4.7 / 2.6) after -commit. The scanout gate is not the serial cause (GPU_GATE in 8.5% of CPU+GPU-serial slipped frames vs 3.6% on-time). kern.sweet_edge_pref=2 does not change dq/ks.
+Evidence: GPU-31 2026-12-12: HM_TRACE=1 C records (logs/analyses/gpu31/t1-*.hmt, e1/e2-*.hmt); gate-vs-frames.txt over gpu28-manual frame-causes.json
+
+### L30 · 2026-12-12 20:07 · GPU-33/gemini · rtr-0062 (FEDA2604) · observed
+CA HM_ENC FNV-1a labels are #c3bbaf24=com.apple.coreanimation.assembly-encoder and #5624f77f=com.apple.coreanimation.offscreen-encoder. In CC (gpu31-blur, 605 CBs), 71.9% (856/1190) of 1125x2436 splits are independent #c3bbaf24 clear/store 207x459 slider assemblies with 0 framebuffer reads (hoistable); 0/1193 1125x2436 passes write color1 without fbRead, while unscissored 0,0,1125,2436 color1 attachment_clear_frag_lph costs 430.8 us/frame vs 1.7-2.5 us scissored.
+Evidence: apple-ref/16.7 QuartzCore strings FNV-1a; logs/traces/gpu31-blur/trace.swtr; logs/analyses/gpu31/w64-a.hmt; logs/hmt/gpu05-memless1-prof-1202-0019/backboardd-10315-7.hmt; logs/gpu04/prefix-{all,open}.log
+
+### L31 · 2026-12-13 01:12 · GPU-33/antigravity · rtr-0062 (FEDA2604) · observed
+GPU-33: HM_CLEAR_DCE=1 (default ON since cd788eb0) shrinks memoryless color1..N clears to live-rect union (or CP_NOPs dead clears), winning 3x interleaved fpsbench open +3.2 pts (74.9->78.1%), settings +1.0 pt with hitches halved (24->12), close2 +0.4 pt, mosaic 16/16. HM_PASS_HOIST=1 stays opt-in (0): CoreAnimation's 207x459/207x460 CC brightness/volume slider passes look independent on draw 1 (attachment_clear) but sample the 1125x2436 backdrop on a later fixed_vert_lph_spc+fixed_frag_lph_cph draw (true late RAW hazard -> hoist-abort-late), and 269x107/101x67/256x64 trip immediate RAW; sub-rect backdrop hoisting in sysmem has no GMEM load/store savings to justify per-draw UV extraction cost.
+Evidence: GPU-33 3x fpsbench A/B + HM_DD=1 + HM_PERF=0xf CC traces + mosaic 16/16 (cd788eb04c)
+
+### L32 · 2026-12-13 02:53 · GPU-31/antigravity · rtr-0062 (FEDA2604) · observed
+GPU-31 Part 3 (hmetal CPU hotspots): (1) Gpu::submit had an O(N*M) nested linear scan without break over cmd.keep (~200-300 BOs/frame); replacing with a 512-slot open-addressed handle table + 256-slot dedup in CommandBuffer::use() + O(1) pm4::ibRuns fast path cut submit 532->321us (-40%). (2) render.cpp zeroed/copied ~13.5KB/draw (~3.5MB/frame on CC) via StageTextures/GfxIbos/DrawCache/GroupKeys/df plus ~768 dead heap allocs/frame; updating open_->cache/groups in place on joins and skipping dead vector/memset traffic cut CC dq p50 5636->4981us (-11.6%) and ks p50 2653->2015us (-24.0%). (3) HM_PROF=1 now logs row-by-row via render::setNotice to bbd-hm.log (backboardd stderr goes to /dev/null and hm_print truncates >1 KiB). (4) Pre-existing hmbench.m:742 debug pixel sample pts[k] reads up to y=2300, causing intermittent ASLR SIGSEGV at --size 360x640; pass MOSAIC_SIZE=1080x2340 when needed.
+Evidence: builds/hmetal-mesa/task_GPU-31-2fbf04c09f; logs/analyses/gpu31/p3-{opt0,opt1,pass3}-{cc,pages}.hmt; pa benchsum gpu31-p3-base gpu31-p3-opt
+
+### L33 · 2026-12-13 13:19 · GPU-34/antigravity · rtr-0062 (FEDA2604) · observed
+GPU-34 Part A/B: (1) Caching Texture::sampledDescriptor(), lock-free ProgramMemo dropMask/noticeOnce, inline PushedRange, O(1) vertexFormatInfo LUT, live DirectDedup cull offsets (skipping cullFindDraws PM4 decode), and caGeometry cleanup cut CC ks p50 2015->1908 us (-5.3%) and Pages dq mean 3005->2810 us (-6.5%) / ks 1963->1719 us (-12.4%); finishRecycle is only 67 us/buf vs finishHandlers 607 us/buf (ObjC/CA completion). (2) Settings open2 (80.9% gpu>vs, 12.9 ms p50) is A620 fill/ALU bound across 3 sequential 1125x2436 sysmem passes = 10.12/12.21 ms at 192-196% SP busy (0.005 ms inter-encoder gaps).
+Evidence: GPU-34 961db68f0d: 444/444+18/18+226/226 a620 tests, mosaic 16/16 (360x640), logs/analyses/gpu34/{parta-cc,parta-pages}.hmt, open2.swtr hm-passes, 2x ABBA pa benchsum gpu34-base gpu34-opt (cc 83.9->84.9% stalls 35->29 lost/s 240->223, pages 84.8->85.4%, close2 93.5->97.1%)
+
+### L34 · 2026-12-13 22:35 · GPU-36/rorya · rtr-0065 (A42A18BD) · observed
+Never call ml_io_map_wcomb for large GPU buffers (e.g. A6_POOL_SIZE 16MB + PT_EXTRA 8MB): it allocates KMA_NOFAIL in the 32MB io_submap and panics at early boot; also WC over kmem_alloc_contig managed RAM aliases the cacheable physmap. Allocate from unmanaged HLOS gpool (sweet_gpu_pool_alloc_owned_quiet) and map via ml_io_map_unmappable(..., VM_WIMG_WCOMB) into kernel_map.
+Evidence: GPU-36 rtr-0063/0064 early panic vs rtr-0065 pool wc=1 verified
+
+### L35 · 2026-12-13 22:35 · GPU-36/rorya · rtr-0065 (A42A18BD) · observed
+kern.sweet_defer_pbind=1 (thread_bind_cluster_type(th, 'P', false) in sweet_ui_thread_named) pins hakios.metal.defer strictly to P-cluster (CPU6/7), cutting A55 E-core spill from 16.2% to 0.0% (1561.9ms/1561.9ms on CPU6/7 in 8s CC trace).
+Evidence: GPU-36 rtr-0065 trace logs/traces/gpu36-pbind-1213-222008
+
+### L36 · 2026-12-13 23:37 · GPU-37/rorya · rtr-0065 (A42A18BD) · observed
+HM_FS_MIN_REGS=downsample_8:24,downsample_4:24 raises SP_FS_CTRL_REG0.FULLREGFOOTPRINT to 24 on Adreno 620 TP-L1-thrashing blur downsamples (bit-exact, zero shader change), hitting a U-curve optimum at 24 regs (CC 6s trace GPU mean 5.07->4.86ms, perf 5.26->4.89ms; 32/40 regress).
+Evidence: GPU-37 6-point sweep + HM_PERF paired trace + 16/16+8/8 mosaic
+
+### L37 · 2026-12-14 00:21 · GPU-39/rorya · rtr-0067 (DEB53EE5) · observed
+GPU-39 Part 1: kern.sweet_ui_pbind=15 (soft-binding display + render-server + SpringBoard/appmain to P-cluster via TH_SFLAG_BOUND_SOFT) cuts UI critical-path CPU time -13.7% (2621->2261 ms, 0.0% A55 E-core spill across all 4 UI threads); partial binding pushes the unbound UI thread MORE onto A55 (19.4->33% or 40.9->52.2%). ABBA fpsbench confirms pages 82.1->83.3% (hitches 14.2->12.6/100), open 86.4->89.5%, settings hitches 6->2 (0 stalls, fps 34.2->36.8), cc stalls 33->26.
+Evidence: rtr-0066 pa trace sweep (pbind=0,1,5,9,13,15) + ABBA fpsbench gpu39p1-base vs gpu39p1-pb15; verified boot rtr-0067 (2d485779)
+
+### L38 · 2026-12-14 01:59 · GPU-39/rorya · rtr-0069 (7C0977B9) · observed
+GPU-39 Part 2: Adreno 620 hardware clock gating (a620_hwcg: 49 RBBM_CLOCK_* regs + GMU AO CGC 0x23b09..0x23b0b + GMU_GX_SPTPRAC_CLK_CTL 0x1a880 wrap + RBBM_CLOCK_CNTL=0x8aa8aa82) and CP_PROTECT (a650_protect: 39 ranges across 48 slots, CP_PROTECT_CNTL=0xb where bit 3 is LAST_SPAN_INF_RANGE) run cleanly by default on rtr-0069 (0 GPU/CP_PROTECT faults, live RW sysctls kern.sweet_gpu_hwcg & kern.sweet_gpu_protect). Upstream GMU IFPC was intentionally deferred because XNU holds OOB GPU_SET while awake; enabling IFPC requires releasing OOB GPU_SET between frames and bracketing every GX MMIO read/write (CP_RB_WPTR/RPTR, RBBM_STATUS, RBBM_INT_*, perfctrs) with OOB GPU_SET/CLEAR to avoid SError bus faults on GX collapse. kern.sweet_rpmh_sw=2 (screen-off MC0/SH0 drop) passed an 8s sleep/wake cycle cleanly on rtr-0069 (errs=0, frames moving on wake).
+Evidence: rtr-0069 verified 16+ min smoke, 0 faults, warm fpsbench + 8s sleep/wake test
+
+### L39 · 2026-12-14 13:07 · local · rtr-0071 (F5BFA842) · observed
+PencilKit CAMetalLayer XR10 (550/551) + GPU pool background trim: m2shim sets HM_XR10=0 in every process to keep CA compositor layers BGRA8, so HMPluginSpec's hm_xr10_allow_cametallayer() uses HM_XR10_LAYER=0 (not HM_XR10=0) as opt-out and only returns YES for non-backboardd -[CAMetalLayer setPixelFormat:] callers; Texture::make supports own-memory two-plane 550/551 with 4-row TP padding. For GPU pool pressure, hakios_metal_device_trim() now calls trimQueuesForGpu(gpu, true) and CommandQueue::trim(true) drops ALL idle command streams (keepStreams=0); UIApplicationDidEnterBackgroundNotification always purges+trims before suspension.
+Evidence: GPU-41 (1eeb842171): Notes drawing visually verified 0 crashes/0 refusals; Apple Maps background trim rose 13.47 -> 51.79 MiB

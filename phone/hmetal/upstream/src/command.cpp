@@ -96,7 +96,10 @@ uint64_t poolSoftBytes() {
     static const uint64_t mb = [] { const char* e = getenv("HM_POOL_SOFT_MB"); return e != nullptr ? uint64_t(strtoull(e, nullptr, 10)) : 0ull; }();
     return mb << 20;
 }
-bool poolTrimOn() { const char* e = getenv("HM_POOL_TRIM"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }   // (redfin hm-int4) 0: no trimming, outgrown private buffers kept (hm-int3)
+bool poolTrimOn() {
+    static const bool on = [] { const char* e = getenv("HM_POOL_TRIM"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
+    return on;
+}   // (redfin hm-int4) 0: no trimming, outgrown private buffers kept (hm-int3)
 int64_t poolIdleNs() {
     static const int64_t s = [] { const char* e = getenv("HM_POOL_IDLE_S"); return e != nullptr && e[0] != 0 ? int64_t(atoi(e)) : 10; }();
     return s * 1000000000ll;
@@ -151,6 +154,15 @@ void setPoolPurgeHook(PoolPurgeHook hook) { gPoolPurgeHook.store(hook, std::memo
 uint64_t runPoolPurgeHook(Gpu& gpu) {
     const PoolPurgeHook fn = gPoolPurgeHook.load(std::memory_order_acquire);
     return fn != nullptr ? fn(gpu) : 0;
+}
+
+uint64_t trimQueuesForGpu(const Gpu& gpu, bool force) {
+    uint64_t freed = 0;
+    std::lock_guard<std::mutex> g(gQueuesLock);
+    for (CommandQueue* q : gQueues) {
+        if (&q->gpu() == &gpu) freed += q->trim(force);
+    }
+    return freed;
 }
 
 uint64_t trimAllQueues(bool force) {
@@ -309,25 +321,36 @@ bool CommandBuffer::piece(uint64_t bytes, Piece* out, std::string* why) {
 }
 
 uint64_t CommandBuffer::programAddress(const Kernel& k, std::string* why) {
-    const uint32_t n = std::max<uint32_t>(k.numWords, 1);
+    const uint32_t nw = k.numWords;
+    const uint32_t w0 = nw != 0 ? k.words[0] : 0u;
+    const uint32_t wN = nw != 0 ? k.words[nw - 1] : 0u;
+    for (const ProgMru& m : progMru_) {
+        if (m.words == k.words && m.numWords == nw && m.first == w0 && m.last == wN && m.gpuAddress != 0) {
+            return m.gpuAddress;
+        }
+    }
     auto same = [&](const Uploaded& u) {
-        if (u.words.size() != k.numWords) return false;
-        for (uint32_t i = 0; i < k.numWords; i += 64) {
+        if (u.words.size() != nw) return false;
+        for (uint32_t i = 0; i < nw; i += 64) {
             if (u.words[i] != k.words[i]) return false;
         }
-        return k.numWords == 0 || u.words.back() == k.words[k.numWords - 1];
+        return nw == 0 || u.words.back() == wN;
     };
     const auto [first, last] = uploaded_.equal_range(k.words);
     for (auto it = first; it != last; ++it) {
-        if (same(it->second)) return it->second.gpuAddress;
+        if (same(it->second)) {
+            progMru_[progMruNext_++ & 3u] = ProgMru{k.words, nw, w0, wN, it->second.gpuAddress};
+            return it->second.gpuAddress;
+        }
     }
-    (void)n;
     std::shared_ptr<Buffer> b = queue_.programBuffer(k, why);
     if (b == nullptr) return 0;
     use(*b, false);
     keep(b);
-    uploaded_.emplace(k.words, Uploaded{std::vector<uint32_t>(k.words, k.words + k.numWords), b->gpuAddress()});
-    return b->gpuAddress();
+    const uint64_t addr = b->gpuAddress();
+    uploaded_.emplace(k.words, Uploaded{std::vector<uint32_t>(k.words, k.words + nw), addr});
+    progMru_[progMruNext_++ & 3u] = ProgMru{k.words, nw, w0, wN, addr};
+    return addr;
 }
 
 namespace {
@@ -415,13 +438,30 @@ uint64_t CommandQueue::trim(bool force) {
         }
     }
     if (std::unique_lock<std::mutex> g(lock_, std::try_to_lock); g.owns_lock()) {
-        // command BOs: 8 kept, the rest let go (each 64 KB or more; a burst of buffers in flight left many)
-        // ((ws-hm-pool) HM_POOL_KEEP_MB set: 32 kept on an idle trim, a burst's worth)
-        const size_t keepStreams = !force && poolKeepBytes() != 0 ? 32 : 8;
+        // (GPU-41) On forced trim (backgrounding, memory pressure, ENOMEM), drop ALL idle command stream BOs:
+        // heavy apps like Apple Maps grow individual stream BOs to multi-MB, so keeping 8 pinned 27-67 MB forever.
+        // On non-forced idle trim, keep up to keepStreams small streams within a byte budget.
+        const size_t keepStreams = force ? 0 : (poolKeepBytes() != 0 ? 32 : 8);
         while (idle_.size() > keepStreams) {
             freed += idle_.back()->size();
             dropBo.push_back(std::move(idle_.back()));
             idle_.pop_back();
+        }
+        if (!force && idle != 0 && now - lastPoolUseNs_.load() > idle) {
+            const uint64_t maxStreamBytes = poolKeepBytes() != 0 ? poolKeepBytes() : (2ull << 20);
+            uint64_t heldStreams = 0;
+            for (const auto& b : idle_) heldStreams += b->size();
+            for (auto it = idle_.begin(); it != idle_.end() && heldStreams > maxStreamBytes;) {
+                if ((*it)->size() > (256ull << 10)) {
+                    const uint64_t sz = (*it)->size();
+                    heldStreams -= sz;
+                    freed += sz;
+                    dropBo.push_back(std::move(*it));
+                    it = idle_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
         }
         for (int l = 0; l < 2; l++) {
             // an outgrown private buffer is never given out again: a command buffer in flight holds its own (keepAlive)
@@ -943,7 +983,15 @@ void CommandBuffer::finish(Status s, bool recycle) {
             if (t.tuneKey != 0) queue_.tuned(t.tuneKey, t.tiles != 0, t.us);
         }
     }
+    if (!chainedPre_.empty()) {
+        auto pres = std::move(chainedPre_);
+        chainedPre_.clear();
+        for (auto& pre : pres) {
+            if (pre != nullptr) pre->finish(s, recycle);
+        }
+    }
     if (recycle) {
+        prof::Scope tRec(prof::kFinishRecycle);
         kept_.clear();
         forgetKeeps();   // (ws-hm-plugcpu)
         slab_.reset();
@@ -955,10 +1003,13 @@ void CommandBuffer::finish(Status s, bool recycle) {
             ycDecoded_.clear();
         }
     }
-    for (auto& h : handlers_) {
-        h(*this);
+    {
+        prof::Scope tHand(prof::kFinishHandlers);
+        for (auto& h : handlers_) {
+            h(*this);
+        }
+        handlers_.clear();
     }
-    handlers_.clear();
     {
         std::lock_guard<std::mutex> g(lock_);
         finished_ = true;
@@ -967,6 +1018,7 @@ void CommandBuffer::finish(Status s, bool recycle) {
 }
 
 bool CommandBuffer::copy(const Buffer& from, uint64_t fromOffset, const Buffer& to, uint64_t toOffset, uint64_t length) {
+    closeCompute();
     closePass();
     if (status_ > kEnqueued) {
         return fail("copy after commit");
@@ -1011,6 +1063,7 @@ bool CommandBuffer::copy(const Buffer& from, uint64_t fromOffset, const Buffer& 
 }
 
 bool CommandBuffer::fill(const Buffer& b, uint64_t offset, uint64_t length, uint8_t value) {
+    closeCompute();
     closePass();
     if (status_ > kEnqueued) {
         return fail("fill after commit");
@@ -1293,41 +1346,91 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     }
     {
         prof::Scope t(prof::kClosePass);
-        cb->closePass();   // the last pass's tail
-        cb->perfFlush();   // (ws-hm-perf) stamps a dropped pass left waiting
+        cb->closeCompute();   // (GPU-37) HM_CS_BATCH: single CACHE_FLUSH_TS for batched dispatches
+        cb->closePass();      // the last pass's tail
+        cb->perfFlush();      // (ws-hm-perf) stamps a dropped pass left waiting
     }
     // every command buffer ends with the GPU idle: what Metal's completion promises, that the work is done
     cb->stream_.waitMemWrites();
     cb->stream_.waitForIdle();
     if (cb->profile_ || cb->censusOn_) render::census(cb->stream_.words(), &cb->census_);   // (ws-hm-perf2) HM_PROF's sync line
-    // (redfin hmv10) HM_XR_LATE: the extended-range surfaces' copies, now (a ring barrier first); (redfin hmv11) HM_XR_GPU:
-    // or a buffer of GPU decodes, sent first so the ring runs it between WebKit's writes and this buffer's draws
-    if (std::shared_ptr<CommandBuffer> pre = cb->xrDecodeDeferred()) {
-        pre->preFor_ = cb;   // (redfin hm-int3) its running time is this buffer's (queuedNanoseconds)
-        CommandBuffer* sent = pre.get();
-        std::shared_ptr<CommandBuffer> hold = pre;
-        submit(std::move(pre));
+    // (GPU-37) HM_CHAIN_PRE (default 1): chain deferred XR decode, YCbCr decode, and UBWC freshen pre-CBs directly
+    // into this CB's single kernel submission (with in-stream WFI + CACHE_INVALIDATE) instead of separate kernel submits.
+    auto chainPreOn = []() {
+#ifdef __APPLE__
+        static const bool on = [] { const char* e = getenv("HM_CHAIN_PRE"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
+        return on;
+#else
+        const char* e = getenv("HM_CHAIN_PRE");
+        return e == nullptr || e[0] == 0 || atoi(e) != 0;
+#endif
+    };
+    std::shared_ptr<CommandBuffer> xrPre = cb->xrDecodeDeferred();
+    std::shared_ptr<CommandBuffer> ycPre = cb->ycbcrDecodeDeferred();
+    std::shared_ptr<CommandBuffer> frPre = cb->freshenDeferred();
+    bool chainedXr = false, chainedYc = false;
+    struct PreSlice {
+        std::shared_ptr<CommandBuffer> buf;
+        std::vector<std::pair<uint32_t, uint32_t>> runs;
+        size_t wordOffset = 0;
+    };
+    std::vector<PreSlice> chainedSlices;
+    size_t preTotalWords = 0;
+    size_t preTotalRuns = 0;
+    const std::vector<uint32_t>& w = cb->stream_.words();
+    std::vector<std::pair<uint32_t, uint32_t>> mainRuns = pm4::ibRuns(w);
+    auto tryChain = [&](std::shared_ptr<CommandBuffer>& pre, bool* wasChained) {
+        if (pre == nullptr) return;
+        if (chainPreOn()) {
+            pre->closeCompute();
+            pre->closePass();
+            pre->perfFlush();
+            pre->stream_.waitMemWrites();
+            pre->stream_.waitForIdle();
+            uint32_t inv = a6xx::CP_EVENT_WRITE_0_EVENT(a6xx::CACHE_INVALIDATE);
+            pre->stream_.packet(a6xx::CP_EVENT_WRITE, &inv, 1);
+            pre->stream_.waitForIdle();
+            std::vector<std::pair<uint32_t, uint32_t>> pr = pm4::ibRuns(pre->stream_.words());
+            if (preTotalRuns + pr.size() + mainRuns.size() + 2 <= Gpu::kMaxSubmitCmds) {
+                for (const BoUse& u : pre->uses_) cb->uses_.push_back(u);
+                PreSlice s;
+                s.wordOffset = preTotalWords;
+                preTotalWords += pre->stream_.words().size();
+                preTotalRuns += pr.size();
+                s.runs = std::move(pr);
+                s.buf = std::move(pre);
+                chainedSlices.push_back(std::move(s));
+                if (wasChained != nullptr) *wasChained = true;
+                return;
+            }
+        }
+    };
+    tryChain(xrPre, &chainedXr);
+    if (xrPre != nullptr) {
+        xrPre->preFor_ = cb;
+        CommandBuffer* sent = xrPre.get();
+        std::shared_ptr<CommandBuffer> hold = xrPre;
+        submit(std::move(xrPre));
         cb->xrPublish(sent->status() != CommandBuffer::kError);
-    } else {
+    } else if (!chainedXr) {
         cb->xrPublish(false);
     }
-    // (redfin hmyc) HM_YCBCR=native: the two-plane YCbCr copies, decoded on the GPU in a buffer sent just before
-    if (std::shared_ptr<CommandBuffer> pre = cb->ycbcrDecodeDeferred()) {
-        pre->preFor_ = cb;
-        CommandBuffer* sent = pre.get();
-        std::shared_ptr<CommandBuffer> hold = pre;
-        submit(std::move(pre));
-        // (redfin hm-ycsync) HM_YCBCR_SYNC bit 2: its copies are what later draws may take undecoded only now that the
-        // decode is on the ring (a buffer in error decoded nothing: not published, the next draw decodes again)
+    tryChain(ycPre, &chainedYc);
+    if (ycPre != nullptr) {
+        ycPre->preFor_ = cb;
+        CommandBuffer* sent = ycPre.get();
+        std::shared_ptr<CommandBuffer> hold = ycPre;
+        submit(std::move(ycPre));
         cb->ycbcrPublish(sent->status() != CommandBuffer::kError);
-    } else {
+    } else if (!chainedYc) {
         cb->ycbcrPublish(false);
     }
-    // (GPU-18) CPU-replaced UBWC-staged textures sampled mid-pass: copy staging -> UBWC before this buffer runs
-    if (std::shared_ptr<CommandBuffer> pre = cb->freshenDeferred()) {
-        pre->preFor_ = cb;
-        submit(std::move(pre));
+    tryChain(frPre, nullptr);
+    if (frPre != nullptr) {
+        frPre->preFor_ = cb;
+        submit(std::move(frPre));
     }
+    for (auto& s : chainedSlices) cb->chainedPre_.push_back(s.buf);
     // (redfin) the GPU's own start and end: the counter into a piece of this buffer's, first and after the idle above
     uint32_t pre[4] = {}, post[4] = {};
     if (gpuStampsOn()) {
@@ -1347,40 +1450,68 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
         }
     }
     const bool stamped = cb->gpuStamps_.buffer != nullptr;
-    const std::vector<uint32_t>& w = cb->stream_.words();
-    std::vector<std::pair<uint32_t, uint32_t>> runs = pm4::ibRuns(w);
+    std::vector<std::pair<uint32_t, uint32_t>> runs;
+    runs.reserve(preTotalRuns + mainRuns.size() + 2);
+    const uint32_t baseOff = stamped ? 4u : 0u;
     if (stamped) {
-        for (auto& r : runs) r.first += 4;
-        if (runs.empty()) {
-            runs.emplace_back(0u, 8u);
-        } else {
-            if (runs[0].second + 4 <= pm4::kMaxIbWords) {
+        if (!chainedSlices.empty() && !chainedSlices[0].runs.empty() && chainedSlices[0].runs[0].second + 4 <= pm4::kMaxIbWords) {
+            for (size_t si = 0; si < chainedSlices.size(); si++) {
+                const auto& sl = chainedSlices[si];
+                for (size_t ri = 0; ri < sl.runs.size(); ri++) {
+                    if (si == 0 && ri == 0) runs.emplace_back(0u, sl.runs[ri].second + 4u);
+                    else runs.emplace_back(uint32_t(baseOff + sl.wordOffset + sl.runs[ri].first), sl.runs[ri].second);
+                }
+            }
+            for (const auto& r : mainRuns) runs.emplace_back(uint32_t(baseOff + preTotalWords + r.first), r.second);
+        } else if (chainedSlices.empty()) {
+            runs = std::move(mainRuns);
+            for (auto& r : runs) r.first += 4;
+            if (runs.empty()) {
+                runs.emplace_back(0u, 8u);
+            } else if (runs[0].second + 4 <= pm4::kMaxIbWords) {
                 runs[0].first = 0;
                 runs[0].second += 4;
             } else {
                 runs.insert(runs.begin(), {0u, 4u});
             }
-            if (runs.back().second + 4 <= pm4::kMaxIbWords) {
+        } else {
+            runs.emplace_back(0u, 4u);
+            for (const auto& sl : chainedSlices) {
+                for (const auto& r : sl.runs) runs.emplace_back(uint32_t(baseOff + sl.wordOffset + r.first), r.second);
+            }
+            for (const auto& r : mainRuns) runs.emplace_back(uint32_t(baseOff + preTotalWords + r.first), r.second);
+        }
+        if (!(chainedSlices.empty() && w.empty())) {
+            if (!runs.empty() && runs.back().second + 4 <= pm4::kMaxIbWords) {
                 runs.back().second += 4;
             } else {
-                runs.emplace_back(uint32_t(4 + w.size()), 4u);
+                runs.emplace_back(uint32_t(baseOff + preTotalWords + w.size()), 4u);
             }
         }
+    } else {
+        for (const auto& sl : chainedSlices) {
+            for (const auto& r : sl.runs) runs.emplace_back(uint32_t(sl.wordOffset + r.first), r.second);
+        }
+        for (const auto& r : mainRuns) runs.emplace_back(uint32_t(preTotalWords + r.first), r.second);
     }
     if (runs.size() > Gpu::kMaxSubmitCmds) {
-        cb->error_ = "a command stream of " + std::to_string(w.size()) + " words: more than the " + std::to_string(Gpu::kMaxSubmitCmds) +
+        if (chainedXr) cb->xrPublish(false);
+        if (chainedYc) cb->ycbcrPublish(false);
+        cb->error_ = "a command stream of " + std::to_string(preTotalWords + w.size()) + " words: more than the " + std::to_string(Gpu::kMaxSubmitCmds) +
                      " indirect buffers of " + std::to_string(pm4::kMaxIbWords) + " words one submission takes";
         cb->finish(CommandBuffer::kError);
         return;
     }
     for (auto& r : runs) r.first *= 4;
-    const size_t total = w.size() + (stamped ? 8 : 0);
+    const size_t total = preTotalWords + w.size() + (stamped ? 8 : 0);
     int error = 0;
     {
         prof::Scope t(prof::kCommandBo);
         cb->commands_ = takeCommandBo(4 * total, &error);
     }
     if (cb->commands_ == nullptr) {
+        if (chainedXr) cb->xrPublish(false);
+        if (chainedYc) cb->ycbcrPublish(false);
         cb->error_ = std::string("no memory for the command stream: ") + strerror(error);
         cb->finish(CommandBuffer::kError);
         return;
@@ -1389,12 +1520,24 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     {
         prof::Scope t(prof::kCopyWords);
         auto* to = static_cast<uint8_t*>(cb->commands_->cpu());
+        size_t pos = 0;
         if (stamped) {
             memcpy(to, pre, sizeof pre);
-            memcpy(to + sizeof pre, w.data(), 4 * w.size());
-            memcpy(to + sizeof pre + 4 * w.size(), post, sizeof post);
-        } else {
-            memcpy(to, w.data(), 4 * w.size());
+            pos += sizeof pre;
+        }
+        for (const auto& sl : chainedSlices) {
+            const auto& pw = sl.buf->stream_.words();
+            if (!pw.empty()) {
+                memcpy(to + pos, pw.data(), 4 * pw.size());
+                pos += 4 * pw.size();
+            }
+        }
+        if (!w.empty()) {
+            memcpy(to + pos, w.data(), 4 * w.size());
+            pos += 4 * w.size();
+        }
+        if (stamped) {
+            memcpy(to + pos, post, sizeof post);
         }
     }
     std::unique_lock<std::mutex> g(lock_);  // the fences of one queue are handed out in commit order
@@ -1415,12 +1558,16 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
         cb->kernelOutAt_ = gpu_.transport().nowNs();
     }
     if (e != 0) {
+        if (chainedXr) cb->xrPublish(false);
+        if (chainedYc) cb->ycbcrPublish(false);
         cb->error_ = std::string("the driver refused the submission: ") + strerror(e);
         idle_.push_back(std::move(cb->commands_));
         g.unlock();                         // (the handlers may commit more: not under the queue's lock)
         cb->finish(CommandBuffer::kError);
         return;
     }
+    if (chainedXr) cb->xrPublish(true);
+    if (chainedYc) cb->ycbcrPublish(true);
     cb->status_ = CommandBuffer::kScheduled;
     cb->submittedWords_ = uint32_t(w.size());   // (redfin hmv6) for the hang report and a send again after a reset
     cb->submittedIova_ = cb->commands_->gpuAddress();
@@ -1784,6 +1931,7 @@ void CommandBuffer::perfBegin(uint32_t kind) {
     e.kind = uint8_t(kind);
     perfCur_ = uint32_t(perfEncs_.size());
     perfEncs_.push_back(e);
+    perfBeginEnc_ = perfCur_;
     // a GMEM (or not yet decided) pass still open: its draws reach the stream only as it closes, so this start is that
     // close's stamp (its draws never join such a pass's: the next draw closes it)
     if (open_ != nullptr && (open_->gmem || open_->dual)) {

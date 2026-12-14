@@ -45,6 +45,7 @@ extern "C" {
 volatile int sweet_display_off;
 uint32_t sweet_pm_idle_flags = 0xff;
 void sweet_cpufreq_display_changed(void);
+void sweet_pm_notify_display_changed(bool off);
 /* 1310 (bsd/dev/sweet_wakeprof.c): kern.sweet_wake_opt 0x4 = the vsync timer stops after kern.sweet_vsync_idle_ms idle */
 extern uint32_t sweet_wake_opt, sweet_vsync_idle_ms;
 extern uint32_t sweet_vsync_idle_pauses, sweet_vsync_idle_resumes, sweet_vsync_idle_held;
@@ -79,6 +80,8 @@ void sweet_gpu_layers_stats(uint32_t *landed, uint32_t *gpu_us, uint32_t *land_u
     uint32_t *buf3);
 void sweet_gpu_flip_poll(void);         /* 0905: sweetfbflip=1 */
 void sweet_gpu_scanout_front(void);
+void sweet_gpu_panel_reset_front(void); /* DSP-17 */
+uint64_t sweet_gpu_flip_count(void);    /* DSP-17 */
 bool sweet_gpu_present_poll(void);      /* 0943: a present's blit still out (polls its fence) */
 void sweet_gpu_present_landed(uint64_t *sum_abs, uint64_t *n);
 uint32_t sweet_mdp_rd(uint32_t off);    /* 0943: MDP registers, offset from 0x0ae00000 */
@@ -289,6 +292,18 @@ static uint64_t sweet_vlock_drift_abs, sweet_vlock_drift_max;
  */
 extern "C" uint32_t sweet_vsyncphase, sweet_vsyncphase_grid;
 uint32_t sweet_vsyncphase = 7000, sweet_vsyncphase_grid;	/* default 5000 since 2026-11-05 (sweetvsyncphase=0 = off) */
+/*
+ * PWR-12: kern.sweet_vsync_cont MASK (default 1). The host time a vsync notification carries (a2) is read by CA as
+ * mach_continuous_time, the display's always-on clock, which it turns into its media time with the continuous-minus-
+ * absolute offset it samples at display wake. Until the first AP system sleep both clocks are equal; after one, a
+ * mach_absolute_time stamp put CA's frame clock behind by the time slept: every animation (rotation, app launch,
+ * keyboard) finished that much later and UIKit's final layout waited for it (stale, half-rotated frames until reboot).
+ *   bit 0  vsync notification host time as mach_continuous_time (0: mach_absolute_time, as before PWR-12)
+ *   bit 1  GetCurrentAbsoluteTime (selector 77) answers mach_continuous_time too (off by default)
+ * The pacing and statistics inside this driver stay on mach_absolute_time.
+ */
+extern "C" uint32_t sweet_vsync_cont;
+uint32_t sweet_vsync_cont = 1;
 /* 1060: RD kern.sweet_fb_frames (frames that reached the panel: statShown + 1044 scanout latches), kern.sweet_fb_hz */
 extern "C" uint64_t sweet_fb_frames;
 extern "C" uint32_t sweet_fb_hz;
@@ -425,6 +440,7 @@ public:
 	bool          fConsolePaused;
 	uint8_t       fPending[SWEET_FB_SWAP_REC_SIZE];     /* latest swap, not yet shown */
 	bool          fDirty;
+	bool          fPendingValid;  /* DSP-17: fPending holds a fresh non-scanout swap */
 	uint32_t      fFlushTicks;    /* vsync ticks between panel copies */
 	bool          fPowerOff;      /* RequestPowerChange(0) */
 	bool          fVsyncPaused;   /* 1299: paused after fade-out while fPowerOff */
@@ -510,6 +526,7 @@ public:
 	IOTimerEventSource *fPaceTimer;       /* mode 3: the notification at last + MIN */
 	bool          fPaceArmed;
 	uint64_t      fPaceLastAbs;           /* the last notification sent */
+	uint64_t      fVsyncContLogged;       /* PWR-12: the continuous - absolute offset last logged */
 	uint32_t      fPaceEarly, fPaceSkipped, fPaceGated, fPaceDog;
 	static void   paceFired(OSObject *owner, IOTimerEventSource *sender);
 	bool          paceGate(void);
@@ -547,9 +564,17 @@ public:
 	bool           fBlReq;
 	bool           fBlSvc;          /* 1099: AppleARMBacklight published (sweetbl=1) */
 	bool           fSlpWant, fSlpHave;      /* 1186: panel blanked (DCS 0x28) for display off: wanted / sent */
+	bool           fSlpBlanked;             /* DSP-17: DCS 0x28 + 0x51 0 sent for current sleep cycle */
+	bool           fSlpSlpInOk;             /* DSP-17: sweet_scan_leave finished; safe to pause autorefresh + DCS 0x10 */
 	bool           fSlpInHave;              /* 1624: panel in DCS 0x10 Sleep In + MDP autorefresh paused */
 	uint32_t       fSlpAutoRef;             /* 1624: saved INTF_TEAR_AUTOREFRESH value */
-	void           sleepBlank(bool off);
+	volatile bool  fWakeWaitFrame;          /* DSP-17: hold DCS 0x29 on wake until first fresh frame latches */
+	bool           fWakeFrameLatched;       /* DSP-17: first post-wake frame has latched on MDP */
+	uint64_t       fWakeFlipBase;           /* DSP-17: sweet_gpu_flip_count() at wake start */
+	void           sleepBlank(bool off, bool waitFrame = false);
+	void           sleepBlankWaitOff(void);
+	void           sleepBlankAllowSlpIn(void);
+	void           wakeFrameLatched(void);
 	void           sleepBlankSend(bool off);
 	bool           blStart(void);
 	bool           dsiDcs(const uint8_t *payload, uint32_t len);
@@ -1120,7 +1145,9 @@ static uint32_t cow_bl_last_good;
 void
 AppleCLCD::sleepBlankSend(bool off)
 {
-	bool ok, ok2 = true, ok3 = true, did_slpin = false;
+	bool ok = true, ok2 = true, ok3 = true, did_slpin = false;
+	uint32_t wakeWaitMs = 0;
+	bool wakeGotFrame = false, wakeTimedOut = false;
 	if (off) {
 		const uint8_t dispoff[4] = { 0x28, 0x00, 0x05, 0x80 };     /* DCS short write, no parameter, last */
 		ok = dsiSend(dispoff, sizeof(dispoff));
@@ -1128,7 +1155,23 @@ AppleCLCD::sleepBlankSend(bool off)
 		const uint8_t bl0[3] = { 0x51, 0x00, 0x00 };
 		ok2 = dsiDcs(bl0, sizeof(bl0));
 		fBlHave = 0;                                    /* the level goes out again at wake */
+		IOLockLock(fBlLock);
+		fSlpBlanked = true;
+		fSlpHave = true;
+		IOLockWakeup(fBlLock, &fSlpBlanked, false);
 		if (sweet_fb_sleep_blank & 2u) {
+			/* DSP-17: wait for sweet_scan_leave() to latch restore-dma0 before pausing autorefresh */
+			uint64_t dl;
+			clock_interval_to_deadline(80, kMillisecondScale, &dl);
+			while (fSlpWant && !fSlpSlpInOk) {
+				if (IOLockSleepDeadline(fBlLock, &fSlpSlpInOk, dl, THREAD_UNINT) == THREAD_TIMED_OUT) {
+					break;
+				}
+			}
+		}
+		bool stillOff = fSlpWant;
+		IOLockUnlock(fBlLock);
+		if (stillOff && (sweet_fb_sleep_blank & 2u)) {
 			uint32_t ar = sweet_mdp_rd(SWEET_INTF1 + INTF_TEAR_AUTOREFRESH);
 			if (ar & (1u << 31)) {
 				fSlpAutoRef = ar;
@@ -1156,33 +1199,136 @@ AppleCLCD::sleepBlankSend(bool off)
 			}
 			fSlpInHave = false;
 		}
-		IOSleep(34);                                    /* two frames: the redraw reaches the panel first */
+		/*
+		 * DSP-17: keep the panel blanked (DCS 0x28) until the first fresh post-wake frame has
+		 * latched on MDP and finished transferring to panel GRAM (700 ms safety bound so the
+		 * display can never stay stuck blanked if no swap arrives).
+		 */
+		uint64_t t0 = mach_absolute_time();
+		IOLockLock(fBlLock);
+		bool waited = fWakeWaitFrame;
+		if (fWakeWaitFrame && !fWakeFrameLatched && !fSlpWant) {
+			uint64_t dl;
+			clock_interval_to_deadline(700, kMillisecondScale, &dl);
+			while (fWakeWaitFrame && !fWakeFrameLatched && !fSlpWant) {
+				if (IOLockSleepDeadline(fBlLock, &fWakeFrameLatched, dl, THREAD_UNINT) == THREAD_TIMED_OUT) {
+					wakeTimedOut = true;
+					break;
+				}
+			}
+		}
+		bool aborted = fSlpWant;
+		wakeGotFrame = fWakeFrameLatched;
+		fWakeWaitFrame = false;
+		IOLockUnlock(fBlLock);
+		uint64_t wns = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &wns);
+		wakeWaitMs = (uint32_t)(wns / NSEC_PER_MSEC);
+		if (aborted) {
+			IOLog("SWEET FB sleep-blank wake aborted (re-locked after %u ms)\n", wakeWaitMs);
+			return;
+		}
+		if (wakeGotFrame) {
+			/* Wait for one INTF1 frame transfer so the fresh frame is settled in panel GRAM. */
+			uint32_t fc0 = sweet_mdp_rd(SWEET_INTF1 + INTF_FRAME_COUNT);
+			for (int i = 0; i < 25 && sweet_mdp_rd(SWEET_INTF1 + INTF_FRAME_COUNT) == fc0; i++) {
+				IOSleep(1);
+			}
+			IOSleep(2);
+		} else if (!waited) {
+			IOSleep(34);                            /* p disp on: keep legacy 2-frame settle */
+		}
 		const uint8_t dispon[4] = { 0x29, 0x00, 0x05, 0x80 };
 		ok = dsiSend(dispon, sizeof(dispon));
 		fBlHave = 0;
+		IOLockLock(fBlLock);
+		fSlpBlanked = false;
+		fSlpHave = false;
+		IOLockUnlock(fBlLock);
 	}
-	fSlpHave = off;
-	IOLog("SWEET FB sleep-blank %s (1186/1624: DCS %#x %s%s%s; autoref %#x; level %#x %s)\n",
+	IOLog("SWEET FB sleep-blank %s (1186/1624/DSP-17: DCS %#x %s%s%s; autoref %#x; level %#x %s%u ms)\n",
 	    off ? "on" : "off", off ? 0x28 : 0x29,
 	    ok ? "sent" : "NO DMA DONE",
 	    off ? (ok2 ? ", 0x51 0 sent" : ", 0x51 0 NO DMA DONE") : "",
 	    did_slpin ? (off ? (ok3 ? ", 0x10 sent" : ", 0x10 NO DMA DONE") : (ok3 ? ", 0x11 sent" : ", 0x11 NO DMA DONE")) : "",
 	    sweet_mdp_rd(SWEET_INTF1 + INTF_TEAR_AUTOREFRESH), fBlWant,
-	    off ? "stored" : "follows");
+	    off ? "stored, " : (wakeGotFrame ? "follows, frame latched in " : (wakeTimedOut ? "follows, frame TIMEOUT " : "follows, wait ")),
+	    wakeWaitMs);
 }
 
 void
-AppleCLCD::sleepBlank(bool off)
+AppleCLCD::sleepBlank(bool off, bool waitFrame)
 {
 	if (fBlLock == NULL) {
 		return;
 	}
 	bool want = off && (sweet_fb_sleep_blank & 1);
 	IOLockLock(fBlLock);
-	if (want != fSlpWant) {
-		fSlpWant = want;
+	if (want) {
+		fWakeWaitFrame = false;
+		fWakeFrameLatched = false;
+		if (!fSlpWant) {
+			fSlpBlanked = false;
+			fSlpSlpInOk = false;
+		}
+		fSlpWant = true;
 		fBlReq = true;
 		IOLockWakeup(fBlLock, &fBlReq, false);
+		IOLockWakeup(fBlLock, &fWakeFrameLatched, false);
+	} else {
+		fSlpSlpInOk = true;
+		if (fSlpWant || fSlpHave) {
+			fWakeWaitFrame = waitFrame;
+			fWakeFrameLatched = false;
+			fWakeFlipBase = sweet_gpu_flip_count();
+		}
+		fSlpWant = false;
+		fBlReq = true;
+		IOLockWakeup(fBlLock, &fBlReq, false);
+		IOLockWakeup(fBlLock, &fSlpSlpInOk, false);
+	}
+	IOLockUnlock(fBlLock);
+}
+
+void
+AppleCLCD::sleepBlankWaitOff(void)
+{
+	if (fBlLock == NULL || !(sweet_fb_sleep_blank & 1)) {
+		return;
+	}
+	IOLockLock(fBlLock);
+	uint64_t dl;
+	clock_interval_to_deadline(80, kMillisecondScale, &dl);
+	while (fSlpWant && !fSlpBlanked && fBlFails < 3) {
+		if (IOLockSleepDeadline(fBlLock, &fSlpBlanked, dl, THREAD_UNINT) == THREAD_TIMED_OUT) {
+			break;
+		}
+	}
+	IOLockUnlock(fBlLock);
+}
+
+void
+AppleCLCD::sleepBlankAllowSlpIn(void)
+{
+	if (fBlLock == NULL) {
+		return;
+	}
+	IOLockLock(fBlLock);
+	fSlpSlpInOk = true;
+	IOLockWakeup(fBlLock, &fSlpSlpInOk, false);
+	IOLockUnlock(fBlLock);
+}
+
+void
+AppleCLCD::wakeFrameLatched(void)
+{
+	if (!fWakeWaitFrame || fBlLock == NULL) {
+		return;
+	}
+	IOLockLock(fBlLock);
+	if (fWakeWaitFrame && !fWakeFrameLatched) {
+		fWakeFrameLatched = true;
+		IOLockWakeup(fBlLock, &fWakeFrameLatched, false);
 	}
 	IOLockUnlock(fBlLock);
 }
@@ -1193,7 +1339,7 @@ AppleCLCD::blLoop(void *arg)
 	AppleCLCD *fb = (AppleCLCD *)arg;
 	for (;;) {
 		IOLockLock(fb->fBlLock);
-		while (!fb->fBlReq) {
+		while (!fb->fBlReq && fb->fSlpWant == fb->fSlpHave) {
 			IOLockSleep(fb->fBlLock, &fb->fBlReq, THREAD_UNINT);
 		}
 		fb->fBlReq = false;
@@ -1202,8 +1348,15 @@ AppleCLCD::blLoop(void *arg)
 		IOLockUnlock(fb->fBlLock);
 		if (slp != fb->fSlpHave && fb->fBlFails < 3) {
 			fb->sleepBlankSend(slp);
-			IODelay(16000);
-			if (!slp && want < COW_BL_VISIBLE) {
+			IOLockLock(fb->fBlLock);
+			want = fb->fBlWant;
+			bool stillSlp = fb->fSlpHave;
+			bool slpChanged = (fb->fSlpWant != fb->fSlpHave);
+			IOLockUnlock(fb->fBlLock);
+			if (slpChanged || stillSlp) {
+				continue;
+			}
+			if (want < COW_BL_VISIBLE) {
 				/* 1187 (CowiOS): the level stored while blanked is CoreBrightness's backlight 0 (or none yet
 				 * after a cold boot): wake with the last visible level, else a middle one, not a black panel */
 				want = cow_bl_last_good ? cow_bl_last_good : 0x200u;
@@ -1232,7 +1385,18 @@ AppleCLCD::blLoop(void *arg)
 		} else if (++fb->fBlFails >= 3) {
 			IOLog("SWEET BL: three DSI commands without CMD_DMA_DONE: brightness off for this boot\n");
 		}
-		IODelay(16000);         /* at most one command a frame; later requests coalesce */
+		/* DSP-17: interruptible frame pacing so sleep/wake DCS 0x28/0x29 never stalls behind a 16 ms delay */
+		IOLockLock(fb->fBlLock);
+		if (fb->fSlpWant == fb->fSlpHave) {
+			uint64_t dl;
+			clock_interval_to_deadline(fb->fHz == 90 ? 11 : 16, kMillisecondScale, &dl);
+			while (fb->fSlpWant == fb->fSlpHave) {
+				if (IOLockSleepDeadline(fb->fBlLock, &fb->fBlReq, dl, THREAD_UNINT) == THREAD_TIMED_OUT) {
+					break;
+				}
+			}
+		}
+		IOLockUnlock(fb->fBlLock);
 	}
 }
 
@@ -2217,6 +2381,9 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 	}
 	SWEET_WHERE(SWEET_STALL_FB, "fb:flip_poll");    /* 1311 */
 	sweet_gpu_flip_poll();	/* 0905: a finished frame in the back buffer goes on screen at this vsync */
+	if (fb->fWakeWaitFrame && sweet_gpu_flip_count() != fb->fWakeFlipBase) {
+		fb->wakeFrameLatched();
+	}
 	SWEET_WHERE(SWEET_STALL_FB, "fb:present_poll");
 	sweet_gpu_present_poll();	/* 0943: blit->fence latency */
 	SWEET_WHERE(SWEET_STALL_FB, "fb:statLine");
@@ -2325,6 +2492,9 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 		} else if (fb->presentShown()) {      /* 1260 */
 			fb->fStatPresents++;
 			fb->statShown(recAbs);
+			if (fb->fWakeWaitFrame && (!fb->fGPU || (sweet_fbx & SWEET_FBX_CPUPRESENT))) {
+				fb->wakeFrameLatched();
+			}
 		}
 		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
 	}
@@ -2339,9 +2509,18 @@ AppleCLCD::sendVsync(uint64_t count, uint64_t now)
 	if (sweet_vsyncphase != 0 && fPhasePeriodAbs != 0) {
 		period = fPhasePeriodAbs;       /* 1049: the grid the ticks are on */
 	}
+	uint64_t host = (sweet_vsync_cont & 1) ? absolutetime_to_continuoustime(now) : now;     /* PWR-12 */
+	if (__improbable(host - now != fVsyncContLogged)) {
+		/* PWR-12: once per change of the offset (each AP system sleep): proof of what CA gets */
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(host - now, &ns);
+		fVsyncContLogged = host - now;
+		IOLog("SWEET FB: vsync host time %s: +%llu ms over mach_absolute_time (time slept, kern.sweet_vsync_cont %u)\n",
+		    (sweet_vsync_cont & 1) ? "continuous" : "absolute", ns / NSEC_PER_MSEC, sweet_vsync_cont);
+	}
 	uint64_t values[6] = {
 		(uint32_t)count, (uint32_t)(count >> 32),
-		(uint32_t)now, (uint32_t)(now >> 32),
+		(uint32_t)host, (uint32_t)(host >> 32),
 		(uint32_t)period, (uint32_t)(period >> 32),
 	};
 
@@ -2535,6 +2714,9 @@ AppleCLCD::presentLoop(void *arg)
 			blitOut = out;
 			if (fb->fSwapQ && out) {
 				sweet_gpu_flip_poll();	/* 0944: a landed frame flips at once, latched by the next TE */
+				if (fb->fWakeWaitFrame && sweet_gpu_flip_count() != fb->fWakeFlipBase) {
+					fb->wakeFrameLatched();
+				}
 			}
 			if (out || queued) {
 				/* 0943: a blit is out: look at its fence every 1 ms (the stats' blit->fence latency) */
@@ -2590,6 +2772,9 @@ AppleCLCD::presentLoop(void *arg)
 					fb->swapDone(mach_absolute_time(), 2);  /* 0987: the CPU copy is done */
 					IOLockUnlock(fb->fLock);
 				}
+				if (fb->fWakeWaitFrame && (!fb->fGPU || (sweet_fbx & SWEET_FBX_CPUPRESENT))) {
+					fb->wakeFrameLatched();
+				}
 			}
 			continue;
 		}
@@ -2625,6 +2810,9 @@ AppleCLCD::presentLoop(void *arg)
 					IOLockLock(fb->fLock);
 					fb->swapDone(mach_absolute_time(), 2);  /* 0987: the CPU copy is done */
 					IOLockUnlock(fb->fLock);
+				}
+				if (fb->fWakeWaitFrame && (!fb->fGPU || (sweet_fbx & SWEET_FBX_CPUPRESENT))) {
+					fb->wakeFrameLatched();
 				}
 			}
 		}
@@ -2872,6 +3060,12 @@ AppleCLCD::swap(const uint8_t *rec)
 			fPaceTimer->wakeAtTime(fPaceLastAbs + min);
 		}
 	}
+	if (fPowerOff) {
+		/* DSP-17: ignore swaps arriving after display off so they never re-enter scanout or poison fPending */
+		IOLockUnlock(fLock);
+		SWEET_TRACE_END(SWT_SWAP, get32(rec, 0x50), 3, 0, 0);
+		return;
+	}
 	if (sweet_scan_live()) {
 		/* 0976: a frame on a scanout-slot surface goes to the display engine itself */
 		IOLockUnlock(fLock);
@@ -2883,6 +3077,11 @@ AppleCLCD::swap(const uint8_t *rec)
 			return;
 		}
 		IOLockLock(fLock);
+		if (fPowerOff) {
+			IOLockUnlock(fLock);
+			SWEET_TRACE_END(SWT_SWAP, get32(rec, 0x50), 3, 0, 0);
+			return;
+		}
 	}
 	if (fSwapQ && queueSwap(rec, now)) {
 		IOLockUnlock(fLock);
@@ -2892,6 +3091,7 @@ AppleCLCD::swap(const uint8_t *rec)
 	}
 	memcpy(fPending, rec, SWEET_FB_SWAP_REC_SIZE);
 	fPendingAbs = now;
+	fPendingValid = true;
 	fDirty = true;
 	IOLockUnlock(fLock);
 	vidleKick();    /* 1310 */
@@ -7578,6 +7778,8 @@ sweet_scan_swap(AppleCLCD *fb, const uint8_t *rec, uint64_t now, uint32_t fence)
 		if (__improbable(sweet_pace_trace)) {
 			sweet_pt_swap(sweet_scan.later[i].swap, now, fence, (sweet_scan.flipping != NULL) + 1 + i);   /* 1113 */
 		}
+		fb->fPendingValid = false;
+		fb->fDirty = false;
 		IOLockWakeup(fb->fLock, &sweet_scan, false);
 		IOLockUnlock(fb->fLock);
 		return true;
@@ -7621,6 +7823,8 @@ sweet_scan_swap(AppleCLCD *fb, const uint8_t *rec, uint64_t now, uint32_t fence)
 	if (__improbable(sweet_pace_trace)) {
 		sweet_pt_swap(sweet_scan.nextSwap, now, fence, sweet_scan.flipping != NULL);  /* 1113 */
 	}
+	fb->fPendingValid = false;
+	fb->fDirty = false;
 	IOLockWakeup(fb->fLock, &sweet_scan, false);
 	/*
 	 * Back pressure (0979: by CA's chain depth N, the different surfaces of the last 8 slot frames). CA draws frame
@@ -8975,6 +9179,7 @@ sweet_scan_step_locked(AppleCLCD *fb, uint64_t now)
 			sweet_pt_latch(sweet_scan.flipSwap, now, per);
 		}
 		OSAddAtomic64(1, &sweet_fb_frames);    /* 1060 */
+		fb->wakeFrameLatched();               /* DSP-17 */
 		sweet_scan.stLatched++;
 		sweet_scan.stLatchN++;
 		sweet_scan.stLatchAbs += l;
@@ -9119,6 +9324,7 @@ sweet_scan_step_locked(AppleCLCD *fb, uint64_t now)
 		sweet_scan.stLatchAbs += mach_absolute_time() - sAbs;
 		sweet_sf.lastLatch = 0;         /* 1044: the pipes switched: a new run of latches */
 		SWEET_TRACE(SWT_SCAN_LATCH, sSwap, sSeq, mach_absolute_time() - sAbs, 0);    /* 0994: pipes switched to it */
+		fb->wakeFrameLatched();               /* DSP-17: first direct-scanout wake frame latched */
 		IOLockWakeup(fb->fLock, &sweet_scan.shownSeq, false);
 		return sweet_scan.next != NULL;
 	}
@@ -9664,14 +9870,26 @@ AppleCLCD::fbCmd(const char *s, const char *end)
 		if (want >= 0) {
 			bool off = want == 1;
 			bool needVsync = false;
+			bool blanking = off && (sweet_fb_sleep_blank & 1);
+			if (blanking) {
+				sleepBlank(true);
+				sleepBlankWaitOff();
+			}
 			sweet_display_off = off ? 1 : 0;
 			__asm__ volatile("dsb ishst" ::: "memory");
 			IOLockLock(fLock);
 			if (off != fPowerOff) {
 				fPowerOff = off;
-				fFadeStep = 0;
-				fDirty = true;          /* on: redraw the latest frame */
-				if (!off) {
+				fFadeStep = blanking ? 7 : 0;
+				if (off) {
+					fDirty = false;
+					fPendingValid = false;
+					if (fSwapQ && fQn != 0) {
+						fQn = 0;
+						IOLockWakeup(fLock, &fQn, true);
+					}
+				} else {
+					fDirty = fPendingValid;
 					needVsync = fVsyncPaused;
 					fVsyncPaused = false;
 					if (sweet_cm_st.touched) {
@@ -9686,11 +9904,27 @@ AppleCLCD::fbCmd(const char *s, const char *end)
 			vidleKick();    /* 1310: off needs its fade ticks; on its redraw */
 			sweet_cpufreq_display_changed();
 			sweet_sensors_wake();
-			if (off && sweet_scan_live()) {
-				sweet_scan_leave(this, "display off");  /* 0989: the fade goes through the panel buffer */
+			sweet_pm_notify_display_changed(off);
+			if (off) {
+				if (blanking && fPixels != 0) {
+					bzero((void *)fPixels, (size_t)fRowBytes * fHeight);
+					__asm__ volatile("dsb sy" ::: "memory");
+				}
+				if (sweet_scan_live()) {
+					if (blanking) {
+						sweet_gpu_panel_reset_front();
+					}
+					sweet_scan_leave(this, "display off");
+				} else if (blanking) {
+					sweet_gpu_scanout_front();
+				}
 			}
 			IOLog("SWEET FB: display %s (p disp set)\n", off ? "off" : "on");
-			sleepBlank(off);        /* 1186 */
+			if (blanking) {
+				sleepBlankAllowSlpIn();
+			} else {
+				sleepBlank(off, false); /* 1186: p disp on unblanks without waiting for iOS swap */
+			}
 			if (!off) {
 				sweet_wk_forced(this);  /* 1264 */
 			}
@@ -11525,14 +11759,28 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 		if (args->scalarInputCount >= 1) {
 			bool off = args->scalarInput[0] == 0;
 			bool resumeVsync = false;
+			bool blanking = off && (sweet_fb_sleep_blank & 1);
+			if (blanking) {
+				/* DSP-17: blank OLED (DCS 0x28 + 0x51 0) BEFORE leaving direct scanout so no stale buffer flashes */
+				fFB->sleepBlank(true);
+				fFB->sleepBlankWaitOff();
+			}
 			sweet_display_off = off ? 1 : 0;
 			__asm__ volatile("dsb ishst" ::: "memory");
 			IOLockLock(fFB->fLock);
 			if (off != fFB->fPowerOff) {
 				fFB->fPowerOff = off;
-				fFB->fFadeStep = 0;
-				fFB->fDirty = true;     /* on: redraw the latest frame */
-				if (!off) {
+				fFB->fFadeStep = blanking ? 7 : 0;
+				if (off) {
+					fFB->fDirty = false;
+					fFB->fPendingValid = false;
+					if (fFB->fSwapQ && fFB->fQn != 0) {
+						fFB->fQn = 0;
+						IOLockWakeup(fFB->fLock, &fFB->fQn, true);
+					}
+				} else {
+					/* DSP-17: never resurrect stale pre-sleep fPending on iOS wake; wait for fresh wake swap */
+					fFB->fDirty = false;
 					resumeVsync = fFB->fVsyncPaused;
 					fFB->fVsyncPaused = false;
 					if (sweet_cm_st.touched) {
@@ -11541,25 +11789,50 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 				}
 			}
 			IOLockUnlock(fFB->fLock);
+			if (!off) {
+				/* DSP-17: arm wake-frame gate before vsync resumes (and start DCS 0x11 early if in Sleep In) */
+				fFB->sleepBlank(false, true);
+			}
 			if (resumeVsync) {
 				fFB->resumeVsync();
 			}
-			fFB->vidleKick();       /* 1310: off needs its fade ticks; on its redraw */
+			fFB->vidleKick();       /* 1310: off pauses vsync; on restarts ticks */
 			sweet_cpufreq_display_changed();
 			sweet_sensors_wake();
-			if (off && sweet_scan_live()) {
-				sweet_scan_leave(fFB, "display off");  /* 0989: the fade goes through the panel buffer */
+			sweet_pm_notify_display_changed(off);
+			if (off) {
+				/* DSP-17: clear buffer 0 to pure black and point DMA0 at it while panel is blanked */
+				if (sweet_scan_live()) {
+					if (blanking) {
+						if (fFB->fPixels != 0) {
+							bzero((void *)fFB->fPixels, (size_t)fFB->fRowBytes * fFB->fHeight);
+							__asm__ volatile("dsb sy" ::: "memory");
+						}
+						sweet_gpu_panel_reset_front();
+					}
+					sweet_scan_leave(fFB, "display off");
+				} else if (blanking) {
+					sweet_gpu_scanout_front();
+					if (fFB->fPixels != 0) {
+						bzero((void *)fFB->fPixels, (size_t)fFB->fRowBytes * fFB->fHeight);
+						__asm__ volatile("dsb sy" ::: "memory");
+					}
+				}
 			}
 			sweet_wk_ios(off, proc_selfpid());     /* 1264 */
 			IOLog("SWEET FB: display %s\n", off ? "off" : "on");
-			fFB->sleepBlank(off);   /* 1186 */
+			if (blanking) {
+				fFB->sleepBlankAllowSlpIn();
+			} else if (off) {
+				fFB->sleepBlank(true, false);
+			}
 			sweet_mesa_display(off);        /* 1235: SweetMesa screen-off Touch ID wake */
 		}
 		break;
 	case kSweetFBGetCurrentAbsoluteTime:
 		/* 0943 (sweetfbx & 1): was 0 through the default case */
 		if (sweet_fbx & SWEET_FBX_MODES) {
-			out[0] = mach_absolute_time();
+			out[0] = (sweet_vsync_cont & 2) ? mach_continuous_time() : mach_absolute_time();     /* PWR-12 */
 			outCount = 1;
 		}
 		break;

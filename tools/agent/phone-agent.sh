@@ -13,7 +13,8 @@
 #   attach                     usbipd attach --wsl for the phone (iOS USB Ethernet, fastboot, TWRP adb)
 #   netifs                     phone-MAC interfaces, counters, routes; net-use IFC: 192.168.7.1 only on IFC
 #   net                        USB network up (192.168.7.1) and the live kernel log -> logs/live-*.txt
-#   boot NAME                  fastboot boot NAME/redfin-NAME.img (checked against its .sha256)
+#   boot NAME                  fastboot boot NAME/redfin-NAME.img (checked against its .sha256); the phone must be in
+#                              fastboot (from iOS: pa to-fastboot first), else it says where the phone is and boots nothing
 #   boot-twrp                  fastboot boot twrp-3.7.0_11-0-redfin.img
 #   to-fastboot                the running iOS kernel resets into fastboot (flame-cmd.py reboot)
 #   adb-to-fastboot            TWRP: adb reboot bootloader
@@ -111,7 +112,7 @@
 #   build-jobs                 running local builds;   build-kill  stops them all
 #   build-diag                 run localbuild/diag.sh (a throwaway inspection script Claude writes; foreground)
 set -uo pipefail
-. "$(dirname "$(readlink -f "$0")")/pf-env.sh"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/pf-env.sh"	# not $0: train.py sources this via bash -c
 T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
 REPO=${REPO:-$HOME/ios-redfin}
 IN=$P/agent/inbox OUT=$P/agent/outbox
@@ -304,10 +305,42 @@ BUILD_APT="build-essential pkg-config ninja-build python3 python3-dev python3-ve
  cpio rsync curl wget ca-certificates tcsh unifdef cmake mtools lz4 m4 jq file libxml2-dev glslang-tools meson
  libplist-dev libplist-2.0-dev ldid rustup ruby ccache"
 lb_bg() {	# KIND ARGS...: start lb.sh detached, log in builds/logs
+	# A setsid/nohup child of a one-shot `wsl -e bash -lc` can die with that session (GPU-28: 0-byte log, no build).
+	# Prefer a transient unit of the user's systemd manager (WSL keeps it alive), which owns the build outright;
+	# fall back to setsid nohup. Either way, check after a second that the build still runs, and say so loudly if not.
 	mkdir -p "$P/builds/logs"
-	local log=$P/builds/logs/$1-$(echo "${*:2}" | tr ' /' '__')-$(date +%Y%m%d-%H%M%S).log
-	setsid nohup bash "$LB" "$@" </dev/null >"$log" 2>&1 &
-	echo "started pid $! -> ${log#$P/}"
+	local tag; tag=$(echo "${*:2}" | tr ' /' '__')
+	local log=$P/builds/logs/$1-$tag-$(date +%Y%m%d-%H%M%S).log pid= unit= how
+	echo "lb_bg $(date +%T): lb.sh $*" >"$log"
+	if [ "${PA_LB_NO_SYSTEMD:-}" != 1 ] && command -v systemd-run >/dev/null && systemctl --user is-system-running >/dev/null 2>&1; then
+		unit=lb-$1-$(printf %s "$tag" | tr -c 'A-Za-z0-9_.-' '_' | cut -c1-60)-$$
+		# the unit starts from the manager's environment, not ours: hand it every exported variable (a build reads
+		# switches such as HMETAL_HOST_TESTS or ref overrides from it, as a setsid child inherited them)
+		local envs=() v
+		for v in $(compgen -e); do
+			case $v in BASH_FUNC_*|_|PWD|OLDPWD|SHLVL) continue;; esac
+			envs+=(--setenv="$v=${!v}")
+		done
+		if systemd-run --user --collect --quiet --unit="$unit" --working-directory="$PWD" \
+			-p StandardInput=null -p StandardOutput=append:"$log" -p StandardError=append:"$log" \
+			"${envs[@]}" bash "$LB" "$@"; then
+			pid=$(systemctl --user show -p MainPID --value "$unit" 2>/dev/null); how="systemd unit $unit"
+		else unit=; fi
+	fi
+	if [ -z "$unit" ]; then
+		setsid nohup bash "$LB" "$@" </dev/null >>"$log" 2>&1 &
+		pid=$!; how="setsid pid $pid"
+	fi
+	sleep 1
+	if [ -n "$unit" ]; then
+		systemctl --user is-active -q "$unit" 2>/dev/null || [ "$(systemctl --user show -p Result --value "$unit" 2>/dev/null)" = success ] || \
+			{ echo "lb_bg: FAILED: $how ended at once ($(systemctl --user show -p Result --value "$unit" 2>/dev/null)); see ${log#$P/}" >&2; return 1; }
+		echo "started $how (pid ${pid:-?}; stop: systemctl --user stop $unit) -> ${log#$P/}"
+	else
+		kill -0 "$pid" 2>/dev/null || grep -q '' <(tail -n +2 "$log") || \
+			{ echo "lb_bg: FAILED: $how is gone and wrote nothing; run lb.sh $* attached instead" >&2; return 1; }
+		echo "started $how -> ${log#$P/}"
+	fi
 }
 
 ok_name() { [[ $1 =~ ^r[0-9a-z]+(-[0-9a-z]+)*$ ]]; }
@@ -518,14 +551,33 @@ run_action() {	# one request line
 		local d=$P/$rest img=$P/$rest/redfin-$rest.img
 		[ -f "$img" ] || { echo "no $img"; return 1; }
 		(cd "$d" && sha256sum -c "redfin-$rest.sha256" 2>&1 | grep "redfin-$rest.img") || { echo "checksum failed"; return 1; }
+		# HK-08: boot needs the phone in fastboot. Running iOS: say so, boot nothing, leave booted.json alone.
+		if ! fb_here && phone_up; then
+			echo "pa boot $rest: the phone is running iOS (it answers on 192.168.7.2), not in fastboot: nothing was booted."
+			echo "To reboot into $rest: pa to-fastboot, then pa boot $rest."
+			return 2
+		fi
 		# (2026-11-30) checked boots: slot-unbootable before/after, the request journaled, kern.uuid verified
 		FB="$FB" P="$P" python3 -I "$T/phonelog.py" slot-check --when "before boot $rest"
 		local brc; timeout 120 "$FB" boot "$(winpath "$FB" "$img")"; brc=$?
-		P="$P" python3 -I "$T/phonelog.py" boot-request "$rest" --rc $brc
+		local where=sent
 		if [ $brc != 0 ]; then
-			echo "fastboot boot of $rest FAILED (rc $brc): the phone is still in fastboot (journaled)."
-			FB="$FB" P="$P" python3 -I "$T/phonelog.py" slot-check --when "after failed boot $rest" --verbose
-			echo "A power press now boots the flashed fallback, not $rest: retry pa boot $rest."
+			if fb_here; then where=fastboot; elif phone_up; then where=ios; else where=none; fi
+		fi
+		P="$P" python3 -I "$T/phonelog.py" boot-request "$rest" --rc $brc --where $where
+		if [ $brc != 0 ]; then
+			case $where in
+			fastboot)
+				echo "fastboot boot of $rest FAILED (rc $brc): the phone is still in fastboot (journaled)."
+				FB="$FB" P="$P" python3 -I "$T/phonelog.py" slot-check --when "after failed boot $rest" --verbose
+				echo "A power press now boots the flashed fallback, not $rest: retry pa boot $rest.";;
+			ios)
+				echo "fastboot boot of $rest FAILED (rc $brc): the phone is running iOS, it never showed up in fastboot (journaled)."
+				echo "To reboot into $rest: pa to-fastboot, then pa boot $rest.";;
+			*)
+				echo "fastboot boot of $rest FAILED (rc $brc): no answer from fastboot or iOS in 120 s (journaled):"
+				echo "unplugged, off, or still resetting. pa status shows what USB sees.";;
+			esac
 			return $brc
 		fi
 		[ -n "${IN_CYCLE:-}" ] || { P="$P" setsid nohup python3 -I "$T/phonelog.py" observe --wait 300 --source "boot $rest" --quiet \
@@ -669,7 +721,7 @@ run_action() {	# one request line
 		local src dst gz d size t0 t1 got
 		read -r src dst gz <<<"$rest"
 		[[ $src =~ ^/[A-Za-z0-9._/+-]+$ && $src != *..* ]] || { echo "REMOTE: an absolute path"; return 1; }
-		[ -n "$dst" ] && d=$(in_p "$dst") || { echo "LOCAL: a path in the project folder"; return 1; }
+		[ -n "$dst" ] && d=$(in_p "$dst") || { echo "pull: LOCAL must be inside the project folder $P (relative like scratch-NAME/FILE, or absolute under it), got '${dst:-nothing}'"; return 1; }
 		mkdir -p "$(dirname "$d")"
 		size=$(timeout 30 "${PSSH[@]}" "toybox stat -c %s $src" | tr -d '\r') || true
 		[[ $size =~ ^[0-9]+$ ]] || { echo "no $src on the phone (or no ssh)"; return 1; }

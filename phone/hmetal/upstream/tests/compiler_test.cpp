@@ -66,6 +66,8 @@
 #include "fixtures/a620/tri_flat_vs_air.hpp"
 #include "hakios-metal/a6xx.hpp"
 #include "test.hpp"
+#include <cstdlib>
+namespace { struct EnableListingsForTest { EnableListingsForTest() { setenv("HAKIOS_METAL_LISTING", "1", 0); } } gEnableListingsForTest; }
 
 // (redfin) the compiler fixtures of the chip the suite runs as: ir3 compiles otherwise for the A620 (tests/fixtures/a620/,
 // phone/hmetal/mesa/gen-fixtures.sh) than for the A635 (tests/fixtures/, hakios' own)
@@ -1736,6 +1738,7 @@ TEST(a_cached_stage_that_does_not_hold_together_is_compiled_again) {
     setenv("HAKIOS_METAL_CACHE", base, 1);
     unsetenv("HAKIOS_METAL_CACHE_SEED");
     setenv("HM_STAGE_MEMO", "0", 1);
+    setenv("HM_CACHE_WRITE_ASYNC", "0", 1);
     std::string why;
     auto first = compileStage(bc.data(), bc.size(), &why);
     CHECK(first != nullptr);
@@ -1781,6 +1784,7 @@ TEST(a_cached_stage_that_does_not_hold_together_is_compiled_again) {
             CHECK(open != nullptr && open->name == first->name);
         }
     }
+    unsetenv("HM_CACHE_WRITE_ASYNC");
     unsetenv("HM_STAGE_MEMO");
     unsetenv("HAKIOS_METAL_CACHE");
     if (DIR* dir = opendir(base)) {
@@ -2201,5 +2205,49 @@ TEST(gpu26_ycbcr_500_and_p010_lowering_and_math_parity) {
             }
             CHECK(maxDiff8 <= 1);
         }
+    }
+}
+
+TEST(gpu35_fs_wave64_notex) {
+    if (!hasCompiler()) {
+        std::printf("       (no compiler in this build: HM_FS_WAVE64_NOTEX check did not run)\n");
+        return;
+    }
+    // Non-textured short colour-only fragment stage (tri_flat_fs) switches to THREAD64 when HM_FS_WAVE64_NOTEX=1,
+    // while textured fragment stage (tri_tex_fs) stays THREAD128; default (0) keeps both in THREAD128.
+    struct EnvGuard {
+        std::string prev;
+        bool had = false;
+        EnvGuard() {
+            if (const char* e = getenv("HM_FS_WAVE64_NOTEX"); e != nullptr) { had = true; prev = e; }
+        }
+        ~EnvGuard() {
+            if (had) setenv("HM_FS_WAVE64_NOTEX", prev.c_str(), 1);
+            else unsetenv("HM_FS_WAVE64_NOTEX");
+        }
+    } guard;
+
+    std::vector<uint8_t> flatBc = bitcodeOf("tri_flat_fs");
+    std::vector<uint8_t> texBc = bitcodeOf("tri_tex_fs");
+    CHECK(!flatBc.empty() && !texBc.empty());
+    if (flatBc.empty() || texBc.empty()) return;
+
+    std::string why;
+    setenv("HM_FS_WAVE64_NOTEX", "0", 1);
+    auto flat0 = compileStage(flatBc.data(), flatBc.size(), &why);
+    auto tex0 = compileStage(texBc.data(), texBc.size(), &why);
+    CHECK(flat0 != nullptr && tex0 != nullptr);
+    if (flat0 != nullptr && tex0 != nullptr) {
+        CHECK(flat0->stage.k.doubleThreadsize);
+        CHECK(tex0->stage.k.doubleThreadsize);
+    }
+
+    setenv("HM_FS_WAVE64_NOTEX", "1", 1);
+    auto flat1 = compileStage(flatBc.data(), flatBc.size(), &why);
+    auto tex1 = compileStage(texBc.data(), texBc.size(), &why);
+    CHECK(flat1 != nullptr && tex1 != nullptr);
+    if (flat1 != nullptr && tex1 != nullptr) {
+        CHECK(!flat1->stage.k.doubleThreadsize);
+        CHECK(tex1->stage.k.doubleThreadsize);
     }
 }

@@ -27,15 +27,17 @@ pa start ID --resume  take over a task whose session died: its checkpoints, work
 pa tasks [--all]  every task: state, owner, last activity, uncommitted files; STALE = doing but 2 h quiet
 pa newtask ID TITLE  a new tasks/ID.md from the template (state todo), committed to main
 pa checkpoint ID TEXT [--state todo|doing|blocked|paused|done]  a dated line in tasks/ID.md, committed to main;
+pa merge-check ID [--ref REF]  merge rule (1): an image with the task's current xnu/src files booted verified
 pa learn TOPIC TEXT --evidence E [--status observed|inferred|guess]  a hint for later sessions in
 pa learnings [TOPIC] [--grep RE]  read them: hints, not facts (flags: confirmed, CONTRADICTED, other kernel)
+pa learnings --task ID  the topics in ID's Learnings row with their newest entries (pa start prints it too)
 pa crashdump [LABEL] [--twrp] [--stay-twrp] | list [N] | show [NAME|latest]  (alias: pa crash)
 pa sh CMD  run CMD on the phone over SSH: USB, or Wi-Fi when USB doesn't answer (PA_LINK=usb|wifi)
 pa put LOCAL REMOTE [MODE] [--kg NOTE]
 pa revert KEY|all  undo temp overrides (file:REMOTE restores REMOTE.st-prev; kern.X / FLAG:VAR back to manifest)
 pa keep KEY --manifest F  promote a temp override into manifest file F (a worktree's state/redfin.toml; commit it)
-pa get REMOTE LOCAL [gunzip]  = agent `pull` (ssh cat, size check, file-server fallback)
-pa klog [PA] [--tail N] [--grep RE] [--count RE] [--last S] [--after RE] [--digest]
+pa get REMOTE LOCAL [gunzip]  = agent `pull` (ssh cat, size check); LOCAL only inside the project folder ($P)
+pa klog [PA] [N] [--tail N] [--grep RE] [--count RE] [--last S] [--after RE] [--digest]
 pa digest klog|FILE [--last S] [--after RE] [--grep RE] [--lines N] [--max N]
 pa oslog PROC SECS [--grep RE] [--raw] [--debug]
 pa snap [--json] [--drift] [--short]
@@ -101,7 +103,7 @@ Output over CTX_MAX (200) lines is cut; the full text goes to logs/ctx-out/ (pat
 | `redfin_guide` | Return compact project orientation, roots, hints, and safety rules. |
 | `redfin_doc` | Read core project docs ('list', 'agents', 'common', 'tools', 'boot', 'build', 'state', 'status', 'pa', 'ctx'). |
 | `ctx_run` | Run ~/bin/ctx (running, map, outline, find, refs, grep, show, sysctl, patches, notes). Pass root='<worktree>' (e.g. 'DSP-15') or 'redfin-build' to inspect that directory via --dir. |
-| `pa_run` | Run ~/bin/pa and return its output (supports concurrent sessions, overlay, train, test, run --class, locks). Pass task='TASK' (or actor='TASK/agent') so concurrent MCP agents get distinct PA_ACTOR attribution. Long actions (build, cycle, session, trace, fpsbench, train enqueue/boot, test submit --wait, test wait >90s, run --class perf/reboot) wait up to 90 s via job_manager then return a job_id for job('status', job_id, wait_s=90). Bounded `pa test wait JOB_ID SECS` (SECS <= 90) runs inline without double job-id indirection. Lock-taking commands default to 180 s timeout so they queue cleanly behind an in-progress train reboot. |
+| `pa_run` | Run ~/bin/pa and return its output (supports concurrent sessions, overlay, train, test, run --class, locks). Pass task='TASK' (or actor='TASK/agent') so concurrent MCP agents get distinct PA_ACTOR attribution. Long actions (build, cycle, session, trace, fpsbench, train enqueue/boot, test submit --wait, test wait >90s, run --class perf/reboot) wait up to 90 s via job_manager then return a job_id for job('status', job_id, wait_s=90). No call waits past the client's reply limit (45 s for Claude, 90 s otherwise): a longer one comes back as a job id. Bounded `pa test wait JOB_ID SECS` (SECS <= 90) runs inline without double job-id indirection. Lock-taking commands default to 180 s timeout so they queue cleanly behind an in-progress train reboot. |
 | `pa_start_job` | Start ~/bin/pa in background for long tasks (build, cycle, trace, session, fpsbench, train enqueue/boot, test wait, run --class perf/reboot). For `pa build TARGET [REF]`, attaches directly to the detached lb.sh build PID and log so job('status', job_id, wait_s=90) tracks it. |
 | `pa_shot` | Capture a phone screenshot via 'pa shot' and return viewable MCP ImageContent. Pass wake=True to run wake + shot atomically under a single screen.lock; pass task='TASK' for multi-agent attribution. Default timeout is 180 s so screenshots queue cleanly behind an in-progress kernel train reboot. |
 | `fs_list` | List directory entries under a root ('pf', 'repo', or worktree dirname), with optional glob filter. |
@@ -111,9 +113,10 @@ Output over CTX_MAX (200) lines is cut; the full text goes to logs/ctx-out/ (pat
 | `fs_edit` | Replace exact text in a file under a configured root. |
 | `fs_manage` | Move or delete a file or directory within a configured root. |
 | `fs_search` | Search with extended regex in a file or directory under a configured root. Directory searches skip bulky data (builds, Stock, archives, images); a slow search returns the hits found so far. ref='main' (or any branch/sha) searches that git ref instead of the checkout (roots 'repo' and worktrees). |
-| `run_shell` | Run a bash command in root/subpath synchronously or as a background job. |
-| `job` | Manage background jobs: action='list' / 'status' (prefer wait_s=90 instead of short polls; delta=True skips unchanged log tails while running; tail_lines=0 uses 15 while running / 40 when finished) / 'kill'. |
-| `batch` | Run up to 10 MCP tool calls in one round-trip to conserve per-turn tool-call limits. Each item is {"tool": "<name>", "args": {...}} (supports redfin_guide, redfin_doc, ctx_run, pa_run, pa_start_job, fs_list, fs_read, fs_write, fs_edit, fs_manage, fs_search, run_shell, job). Set stop_on_error=True for dependent sequences (e.g. multiple overlay puts or edits). |
+| `run_shell` | Run a bash command in root/subpath synchronously or as a background job. A command still running at the client's reply limit (45 s for Claude, 90 s otherwise) goes on as a job: the reply names it. Don't `sleep N` to wait; job('status', job_id, wait_s=...) waits and reports in one call. |
+| `job` | Manage background jobs: action='list' / 'status' (prefer one wait_s up to the reply limit, 45 s Claude / 90 s others, over short polls; delta=True skips unchanged log tails while running; tail_lines=0 uses 15 while running / 40 when finished) / 'kill'. |
+| `batch_read` | Read-only batch: run up to 10 strictly read-only MCP tool calls in one round-trip. Each item is {"tool": "<name>", "args": {...}} (supports ONLY: redfin_guide, redfin_doc, ctx_run, fs_list, fs_read, fs_search). Prefer this over batch() for pure reads/searches. |
+| `batch` | Run up to 10 MCP tool calls in one round-trip to conserve per-turn tool-call limits. Each item is {"tool": "<name>", "args": {...}} (supports redfin_guide, redfin_doc, ctx_run, pa_run, pa_start_job, fs_list, fs_read, fs_write, fs_edit, fs_manage, fs_search, run_shell, job). Use batch_read() when all calls are read-only; set stop_on_error=True for dependent sequences. |
 
 ## tools/agent: the phone agent's helpers (most are called by pa)
 
@@ -132,6 +135,7 @@ Output over CTX_MAX (200) lines is cut; the full text goes to logs/ctx-out/ (pat
 | `fb-shot.py` | fb-shot.py RAW PNG [STEP]: panel-buffer dump (/dev/pmem 0xa0000000, 1088x2340 BGRA, stride 4352; same layout as |
 | `fbref/` | files: ccopen.feat, old-page1-widgets.feat, page1.feat, page2.feat, settings-a.feat, settings-tap.feat, settings.feat |
 | `fps-parse.py` | fps-parse.py KLOG RUN [TSV [key=value ...]]: one row from the lines between 'fpsbench-start RUN' and |
+| `frame-causes.py` | frame-causes.py DIR: why frames slipped (>= 2 vsyncs) during gesture animations (GPU-28). |
 | `frames-export.py` | frames-export.py OUT.json LABEL=REPORT [LABEL=REPORT ...] |
 | `gpu-owners.py` | Per-phase, per-process GPU busy from a klog (SWEET PHASE + SWEET GPU: 5s lines). hm-vs-turnip 2026-11-15. |
 | `hfsgrow-backup.sh` | 2026-10-28: raw backup of the iOS root (first 16 GiB of userdata) from TWRP before growing it, |
@@ -167,6 +171,7 @@ Output over CTX_MAX (200) lines is cut; the full text goes to logs/ctx-out/ (pat
 | `quickwins-launchd.py` | Optional boot-time tweaks for the iOS root: launchd.plist jobs and one SpringBoard default. |
 | `rd-summary.py` | rd-summary.py: one submission's command stream (an hm HM_RD_DUMP or Turnip FD_RD_DUMP .rd / .rd.gz), summarised per |
 | `redfin-fpsbench.sh` | redfin-fpsbench.sh LABEL [KLOG_PA]: fixed touch script over the kernel command server, then one row in |
+| `replay-bench.py` | replay-bench.py LABEL --replay FILE [--runs N] [--trace] [--temp-max C] [--no-reset] [--hz 90] |
 | `secret-scan.py` | secret-scan.py: scan repo text, staged changes, or a commit range for accidental PII, secrets, and private files. |
 | `session-analyse.py` | session-analyse.py DIR [options]: slow-moment finder for a free-form UI session (pa session) or any sweettrace. |
 | `spindump-sym.py` | spindump-sym.py REPORT [-o OUT] [--kernel KDIR] [--top N]: symbolicate an on-phone spindump report. |
@@ -184,6 +189,7 @@ Output over CTX_MAX (200) lines is cut; the full text goes to logs/ctx-out/ (pat
 | `tid-bringup.sh` | Touch ID bring-up for ws-tid-g/h kernels. sweetfpcd is started BEFORE biometrickitd's first catacomb load |
 | `token-ledger.py` | token-ledger.py: tokens the phone agent hands back to Claude, per kernel cycle. |
 | `tools-doc.py` | Make docs/tools.md from the tools' own help text, so the list of tools is never out of date. |
+| `touch-replay.py` | touch-replay.py: replay a recorded touch stream on the phone, sample for sample, with its own timing (GPU-28). |
 | `track.py` | track: task checkpoints and learnings, committed straight to main so every session sees them at once. |
 | `train.py` | train.py: Phase 3 ephemeral multi-patch kernel train packer, coalescer, ctx ref publisher, and bounded auto-bisect. |
 | `vendor/` | files: avb, mkbootimg |

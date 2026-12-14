@@ -47,6 +47,7 @@
 
 namespace hakios::metal {
 
+class Bo;
 class Texture;
 struct FormatInfo;
 
@@ -249,21 +250,21 @@ struct ProgramMemo {
         std::unique_ptr<Stage> fs;
     };
     std::vector<Drawn> drawn;
+    // (GPU-34) lock-free fast paths for dropMask lookup, checkStage memo, and noticeOnce
+    std::atomic<uint32_t> fastDropMask{0};
+    std::atomic<const Stage*> fastDropFs{nullptr};
+    std::atomic<uint64_t> padNoticed[3]{};
     // (redfin ui90) HM_STATE_BLOCK (default 1): pre-encoded VPC + FS inputs + FS outputs per (Program, key)
+    // (GPU-39) HM_DRAW_STATE: optional GPU-memory CP_SET_DRAW_STATE groups (group 0 VPC, group 1 FS inputs+outputs)
     struct StateBlock {
         uint64_t key;
         std::vector<uint32_t> words;
+        uint64_t vpcAddr = 0, fsAddr = 0;
+        uint32_t vpcCount = 0, fsCount = 0;
+        const Bo* vpcBo = nullptr;
+        const Bo* fsBo = nullptr;
     };
     std::deque<StateBlock> stateBlocks;
-    // (redfin ui90) HM_TEX_CACHE (default 1): cross-frame StageTextures descriptor cache per Program
-    struct TexCacheEntry {
-        uint64_t key = 0;
-        uint32_t numTex = 0;
-        uint32_t numSamp = 0;
-        uint32_t texWords[kMaxTextureSlots * 16] = {};
-        uint32_t sampWords[kMaxTextureSlots * 4] = {};
-    };
-    std::deque<TexCacheEntry> texCache;
 };
 // a Program's memo: made once (the first to publish one wins), let go with the Program; a copy of the Program starts
 // without one (a copy changed before it is drawn makes its own). A Program changed after it was drawn: forget() first.
@@ -599,9 +600,6 @@ struct GmemPlan {
 // holds every attachment's pixels (CoreAnimation's main pass draws into two screens at once). False with *why
 // otherwise (the pass then runs in sysmem, as before).
 bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t likely = ~0u, uint32_t skip = 0);
-// (ui90 ubwc-gmem) HM_GMEM_UBWC=1: a compressed (UBWC) colour attachment in GMEM, its tiles loaded and stored through
-// its flags by the event blit (tu_clear_blit.cc event_blit_run with ubwc); off by default. -1: the environment again
-void setGmemUbwcForTesting(int on);
 // PLAN's bins over the render area AREA (X0 Y0 X1 Y1 inclusive, inside the window): turnip's tiling of a render area
 // (tu_tiling_config_update_tile_layout) -- the grid's corner at the area's aligned down, the bins as wide as the plan's
 // (gmemPlan picks the width; a fetch's descriptor holds it), as tall as every attachment's room holds. A pass whose draws touch a corner of the screen is drawn in the
@@ -630,9 +628,24 @@ bool gmemDrawOk(const Program& program, const RenderPass& pass, const Draw& draw
 // CLEAR: the attachments cleared in GMEM instead of loaded (gmemClearWords' packing in CLEAR_WORDS), which
 // encodeBegin was told to leave unfilled
 // VSC: with Options::gmemBinning, the visibility streams' memory (vscBytes'), the draws having been encoded USE_VISIBILITY
+// (GPU-39) Adreno 620 hardware LRZ state tracked across draws of a GMEM pass with depthLoad == kClear
+struct LrzState {
+    uint64_t base = 0;       // LRZ buffer GPU address (0 = LRZ disabled for this pass)
+    uint32_t pitch = 0;      // LRZ pitch in 8x8 pixel blocks (aligned to 32)
+    uint32_t height = 0;     // LRZ height in 8x8 pixel blocks (aligned to 32)
+    uint8_t dir = 0;         // 0=unknown, 1=LESS/LEQUAL, 2=GREATER/GEQUAL
+    bool valid = false;
+};
+bool lrzOn();
+bool drawStateOn();
+struct StateBlockUploader {
+    uint64_t (*upload)(void* context, const uint32_t* words, uint32_t count, const Bo** outBo);
+    void (*useBo)(void* context, const Bo* bo);
+    void* context;
+};
 void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& plan, const std::vector<std::pair<uint64_t, uint32_t>>& bodies,
                 uint64_t table, const Options& o, uint32_t load, uint32_t store, bool fetch, uint32_t clear = 0,
-                const uint32_t (*clearWords)[4] = nullptr, uint64_t vsc = 0);
+                const uint32_t (*clearWords)[4] = nullptr, uint64_t vsc = 0, const LrzState* lrz = nullptr);
 // the visibility streams' memory a binned GMEM pass needs: each pipe's draw stream and its size word, each pipe's
 // primitive stream
 constexpr uint32_t kVscDrawPitch = 0x4000, kVscPrimPitch = 0x20000;
@@ -667,7 +680,7 @@ bool encode(pm4::Stream& stream, const Program& program, const RenderPass& pass,
 // tail into the pass's TABLE. encode is the three over one table.
 // (SKIP_CLEARS: colour attachments whose Clear a GMEM pass does in its tiles instead)
 bool encodeBegin(pm4::Stream& stream, const RenderPass& pass, uint64_t table, uint8_t* tableCpu, std::string* why,
-                 const Options& options = Options{}, uint32_t skipClears = 0);
+                 const Options& options = Options{}, uint32_t skipClears = 0, uint32_t forceZero = 0);
 // (GMEM: the pass's plan when it is drawn in tiles -- the attachments' bins in RB_MRT's BASE_GMEM, a framebuffer fetch
 // reading its bin in GMEM; nullptr in sysmem. AFTER_FETCH: the draw before it in the pass read its attachments too, so
 // in raster order a fetch needs no barrier)
@@ -720,7 +733,8 @@ struct TableTaker {
 bool encodeInPass(pm4::Stream& stream, const Program& program, const RenderPass& pass, const Draw& draw,
                   const Bindings& vsBindings, const Bindings& fsBindings, uint64_t vsProgram, uint64_t fsProgram,
                   uint64_t table, uint8_t* tableCpu, std::string* why, const Options& options = Options{}, const GmemPlan* gmem = nullptr,
-                  bool afterFetch = false, DrawCache* cache = nullptr, const TableTaker* taker = nullptr, GroupKeys* groups = nullptr);
+                  bool afterFetch = false, DrawCache* cache = nullptr, const TableTaker* taker = nullptr, GroupKeys* groups = nullptr,
+                  bool skipFbBarrier = false, LrzState* lrz = nullptr, const StateBlockUploader* sbUp = nullptr);
 void encodeEnd(pm4::Stream& stream, const RenderPass& pass, uint64_t table, const Options& options = Options{});
 // (ws-hm-perf2) encodeEnd's tail without a pass: DEPTH flushes the depth CCU too. What the command buffer puts down
 // when a lazily ended pass's colour must reach memory (HM_PASS_FLUSH=lazy) before anything but another draw pass

@@ -30,3 +30,19 @@ Evidence: rtr-0058 Mode 3 wake 0x3: psci aoss 522506 in ~140 s; rtr-0059 (PWR-11
 ### L7 · 2026-12-10 21:49 · PWR-11/mcp · rtr-0059 (4D17DEEE) · observed
 Every syssleep entry so far kills CacheDeleteExtension (sig 9, ns 7 code 3 extension check-in timeout) right as powerd starts the sleep; harmless so far but a candidate for a launchd/extension timer that keeps counting across AP sleep.
 Evidence: rtr-0058 CRASH CacheDeleteExten[578] at 364 s (Mode 3 run), rtr-0059 CacheDeleteExten[669] at 233 s (Mode 3 run)
+
+### L8 · 2026-12-11 14:21 · PWR-13/claude · rtr-0060 (A58D607E) · inferred
+With USB (0x8) in kern.sweet_syssleep_wake and poll 0, AOSS sleeps end at the next loop timer wake (PWR-13 caps it at 4 s) as a USB wake: host USB traffic does not seem to wake CPU0 out of AOSS by itself, the IRQ is found pending at the timer wake.
+Evidence: rtr-0060 mode 3 wake 0xb poll 0 alarm 60: 18 sleeps averaging ~3.9 s, last_ms 4206, usb wakes +17 (RES-03 Run B pre-PWR-13 with no loop timer slept 92 s)
+
+### L9 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
+Thermal/power 'w' commands (w cap N|auto, w stat, w table, w gov ...) reach sweet_power_cmd only through the poke path: pa poke "w cap 2". echo 'w cap 1' | nc -u 127.0.0.1 5141 inside pa sh did nothing (no SWEET POWER / SWEET THERMAL line). w cap N forces level N (0-4 since GPU-30), w cap auto hands back to the sensors.
+Evidence: GPU-30 2026-12-12: final_smoke.sh nc attempts at ~00:02 (uptime ~790 s) left no thermal lines in klog-1797029344; pa poke at 00:18 logged 'SWEET THERMAL: level 0 -> 1 (..., forced)' and 'SWEET POWER: thermal level 1 (forced)' for each level
+
+### L10 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
+To verify CPU thermal caps under load: background CPU load (8x dd if=/dev/zero) runs on the silver cores only (gold/prime busy 1-2 %), so it tests silver caps alone; load gold/prime with UI work (home-page swipes via pa run --class screen). Read the 5 s SWEET GOV lines (per-frequency residency, highest row used, 'capped N') for gold/prime and SWEET CPUFREQ 'silver I=MHz' for silver. Cosmetic: L4 logs 'gold 0 prime 0' (lowest row = 1 kHz / 1000), and the GPU cap is logged but applied only with boot-arg sweettcap bit 1 (off by default).
+Evidence: GPU-30 2026-12-12 rgpu30a: per-level max gold/prime 2208/2400 (L0), 2092/2188 (L1 cap 2100/2200), 1728/1766 (L2 1800), 1094/1094 (L3 1200), 652/806 (L4); silver 1363 (L3 cap 1500), 902 (L4 cap 1000); table in tasks/GPU-30.md
+
+### L11 · 2026-12-14 11:19 · PWR-14/antigravity · rtr-0071 (F5BFA842) · observed
+IOPMrootDomain must guard idle system sleep on sweet_display_off != 0 (and SweetFramebuffer must notify IOPMrootDomain on display on/off); otherwise unplug/wake leaves DesiredPowerState=2 stuck while display is ON and bounces AP sleep 4x/s. Also shared IPCC INTID 261 carries both MPSS (2) and LPASS/ADSP (3), so sweet_boot_cpu_sleep masks LPASS via IPCC_DISABLE on entry and re-enables/wakes ADSP on resume (PWR-14).
+Evidence: pwr-offchg-20261214-1032.log + rtr-0071 syssleep=3 test (ipcc wakes 505 -> 0, display-on sleeps 616 -> 0)

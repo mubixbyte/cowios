@@ -46,3 +46,32 @@ Evidence: clang -target arm64-apple-macos14.0 -mcpu=cortex-a55+crypto -dM -E: __
 ### L11 · 2026-12-10 02:29 · SYS-11/pi · rtr-0025 (6606E940) · observed
 xnu-clang-ccache must bypass ccache for .s/.S files: Darwin clang treats lowercase .s as assembler-with-cpp, whereas ccache treats .s as plain assembler and ignores -D macro changes, serving stale cached .o files
 Evidence: SYS-11 2026-12-10: first build with -D__ARM_ARCH_8_2__=1 served cached cswitch.o (0 UAO) and machine_routines_asm.o (ldaxr/stxr instead of casa); rebuilding with PA_CCACHE=0 emitted 6 UAO ops and casa in _hw_lck_ticket_reserve_orig_allow_invalid
+
+### L12 · 2026-12-11 14:21 · PWR-13/claude · rtr-0060 (A58D607E) · observed
+From Windows, plain `wsl bash -lc STRING` hands STRING to the default shell first, so $VARS assigned inside it arrive empty (wsl joins its arguments); `wsl -e bash -lc STRING`, a script file (wsl -e bash FILE) or a heredoc into `wsl -e bash -s` keep them.
+Evidence: 2026-12-11 HK-07: wsl bash -lc \x27x=1; echo [$x]\x27 printed [], wsl -e bash -lc printed [1]; an earlier pa checkpoint text lost its $(git rev-parse) sha the same way
+
+### L13 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
+No HakiosMetal[PROC] lines in a klog window is not evidence that nothing happened: on rgpu30a, backboardd (pid 61, started at boot) logged only until 23:51:08 and then nothing for an hour, so 'no left-out draws' could not be read from it. Before concluding from an absence, show that the process logged something in that window, or reproduce the event (e.g. a render restart plus the UI path) and grep for the positive line.
+Evidence: GPU-30 2026-12-12: klog-1797029344 holds 108 HakiosMetal[backboardd lines, all <= 23:51:08; after sweetctl render the new backboardd 1342 logged 26 'specialise (waited for' lines within 20 s of opening CC
+
+### L14 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
+pa usage traps: 'pa klog N' does not mean the last N lines (N is taken as the log PA); use pa klog --last SECONDS --grep RE (it also refreshes logs/klog.txt). 'pa get' writes only inside the project folder (LOCAL: a path in the project folder). From the Windows Bash tool, a script run as 'wsl -e bash FILE' is a non-login shell without pa on PATH: use 'wsl -e bash -l FILE', and prefix MSYS_NO_PATHCONV=1 so Git Bash does not rewrite /mnt/... arguments into C:/Program Files/Git/mnt/....
+Evidence: GPU-30 2026-12-12: 'pa klog 6000 > f' gave a 1-line file; pa get to /tmp refused; 'wsl -e bash FILE' -> 'pa: command not found'; Git Bash turned /mnt/c/... into 'C:/Program Files/Git/mnt/c/...'
+- CONTRADICTED 2026-12-12 01:15 by HK-09/claude on rgpu30a (FEDA2604): fixed in HK-09 (main 2026-12-12): pa klog N now means --tail N and a bad argument prints the usage on stderr; pa get's error now says LOCAL must be under the project folder. The wsl -e bash -l FILE / MSYS_NO_PATHCONV=1 part still holds (see the next entry)
+
+### L15 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
+Undoing an owner's SweetControl changes: /var/local/sweetctl/changes.log has every sweetctl write with a timestamp (filter from the time to return to). The first change to a file leaves FILE.pre-sweetctl (or FILE.pre-sweetctl-absent). Revert with the same tool (sweetctl kv-del / kv-set / write), check with state diff that the 'flag' group is gone, then sweetctl render so backboardd/SpringBoard reread the env. Do not use state apply for this when the diff carries unrelated older drift: it would also install that (here a missing vtvenc.dylib). kern.sweet_nfc_probe reads back a probe count, not a setting (writing 1 runs one read-only probe).
+Evidence: GPU-30 2026-12-12 00:41-00:51 owner changes (HM_CULL, mtl2-env SWEET_MESA_CACHE/ENCTHREAD/RENDER_PRI, LUMA_BOOST, sweetfps, sweethud) reverted 00:55; state diff flag group gone; state apply --dry-run listed the vtvenc install
+
+### L16 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
+Taking over another agent's task: re-check its claims against the raw artifacts before reporting or merging. In GPU-30 the handed-over summary failed on 0-byte klog captures, an 'App Library' shot byte-identical to the CC shot, a replay-bench 'verification' with 0 runs (reset failed), a 360 pt A/B whose cc phase had 2 frames, a thermal test sent over a dead path (nc UDP), and 'left out cleanly' lines that were 5 s render-thread stalls. Check file sizes, run counts, per-phase frame counts, image hashes and klog rates (SWEET GPU submits per 5 s) first.
+Evidence: GPU-30 handover 2026-12-12 (gemini-neon quota): logs/analyses/gpu30/*_klog.txt 0 B, logs/shots/gpu30-*-applib == *-cc, replay-bench gpu30_all-235509 '0 run(s)', rgpu28c klog 23:33:55-23:34:36 backboardd 1-2 submits/5 s
+
+### L17 · 2026-12-12 01:15 · HK-09/claude · rgpu30a (FEDA2604) · observed
+From the Windows side: a script run as 'wsl -e bash FILE' is a non-login shell without ~/bin on PATH ('pa: command not found'); run 'wsl -e bash -l FILE'. From Claude's Bash tool (Git Bash), prefix MSYS_NO_PATHCONV=1, else /mnt/... arguments become 'C:/Program Files/Git/mnt/...'.
+Evidence: GPU-30 2026-12-12: thermal_test.sh via 'wsl -e bash FILE' -> pa: command not found x18; bash -l ran it; apply_results.sh path rewritten by Git Bash until MSYS_NO_PATHCONV=1
+
+### L18 · 2026-12-12 02:18 · GPU-31/claude · rgpu30a (FEDA2604) · observed
+pa state revert of a kern.* sysctl with no manifest value does not restore the value it had before state set --temp (no original recorded): it says left at N and keeps the experiment value. Restore by hand with state set ORIG --temp, then state revert.
+Evidence: GPU-31 2026-12-12 02:18: kern.sweet_edge_pref 1 -> 2 (state set --temp), revert: no manifest value and no recorded original: left at 2
