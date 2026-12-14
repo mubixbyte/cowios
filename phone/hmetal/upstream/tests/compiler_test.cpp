@@ -1745,7 +1745,7 @@ TEST(a_cached_stage_that_does_not_hold_together_is_compiled_again) {
     std::string file;
     if (DIR* dir = opendir(base)) {
         while (dirent* e = readdir(dir)) {
-            if (e->d_name[0] != '.') file = std::string(base) + "/" + e->d_name;
+            if (e->d_name[0] != '.' && e->d_type == DT_REG) file = std::string(base) + "/" + e->d_name;
         }
         closedir(dir);
     }
