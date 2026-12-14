@@ -14,11 +14,11 @@ entry:
   br i1 %c, label %tbranch, label %fbranch
 
 tbranch:
-  %s0 = tail call { <4 x half>, i8 } @air.sample_texture_2d_array.v4f16(ptr addrspace(1) readonly captures(none) %tex, ptr addrspace(2) readonly captures(none) @__air_sampler_state, <2 x float> %uv, i32 %layer, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.000000e+00, float 0.000000e+00, i32 0)
+  %s0 = tail call { <4 x half>, i8 } @air.sample_texture_2d_array.v4f16(ptr addrspace(1) readonly nocapture %tex, ptr addrspace(2) readonly nocapture @__air_sampler_state, <2 x float> %uv, i32 %layer, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.000000e+00, float 0.000000e+00, i32 0)
   br label %join
 
 fbranch:
-  %s1 = tail call { <4 x half>, i8 } @air.sample_texture_2d_array.v4f16(ptr addrspace(1) readonly captures(none) %tex, ptr addrspace(2) readonly captures(none) @__air_sampler_state, <2 x float> %uv, i32 0, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.000000e+00, float 0.000000e+00, i32 0)
+  %s1 = tail call { <4 x half>, i8 } @air.sample_texture_2d_array.v4f16(ptr addrspace(1) readonly nocapture %tex, ptr addrspace(2) readonly nocapture @__air_sampler_state, <2 x float> %uv, i32 0, i1 true, <2 x i32> zeroinitializer, i1 false, float 0.000000e+00, float 0.000000e+00, i32 0)
   br label %join
 
 join:
@@ -27,7 +27,7 @@ join:
   ret <4 x half> %col
 }
 
-declare { <4 x half>, i8 } @air.sample_texture_2d_array.v4f16(ptr addrspace(1) readonly captures(none), ptr addrspace(2) readonly captures(none), <2 x float>, i32, i1, <2 x i32>, i1, float, float, i32) local_unnamed_addr
+declare { <4 x half>, i8 } @air.sample_texture_2d_array.v4f16(ptr addrspace(1) readonly nocapture, ptr addrspace(2) readonly nocapture, <2 x float>, i32, i1, <2 x i32>, i1, float, float, i32) local_unnamed_addr
 
 !air.version = !{!0}
 !air.language_version = !{!1}
