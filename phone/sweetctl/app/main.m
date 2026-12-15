@@ -6,6 +6,7 @@
  * makes it take effect. Kernel sysctls can be pinned ("Apply at boot": /var/local/sweetctl/boot.conf, applied by
  * SweetFPS.dylib from SpringBoard once per boot). The FPS overlay's settings live in a notify state (SweetHUD.m).
  */
+#include <sys/sysctl.h>
 #import <UIKit/UIKit.h>
 #include <IOKit/IOKitLib.h>
 #include <mach/mach.h>
@@ -286,6 +287,21 @@ corners_read(void)
 }
 
 /* ---------- model ---------- */
+
+
+/* CowiOS: is the computer connected over USB (kern.sweet_usb_state: configured by the host and up) */
+static NSString *usb_link_text(BOOL *ok)
+{
+	char b[512] = { 0 };
+	size_t n = sizeof(b) - 1;
+	if (sysctlbyname("kern.sweet_usb_state", b, &n, NULL, 0) != 0) {
+		*ok = NO;
+		return @"Связь с компьютером: нет (USB выключен)";
+	}
+	NSString *st = @(b);
+	*ok = [st containsString:@" cfg=1"] && [st containsString:@" up=1"];
+	return *ok ? @"Связь с компьютером: есть (USB)" : @"Связь с компьютером: нет";
+}
 
 @interface Model : NSObject
 @property (strong) NSArray<NSDictionary *> *sections;
@@ -966,7 +982,7 @@ enum { KS_ABOUT, KS_EDIT, KS_EXTRA, KS_N };
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s
 {
 	if (s == 0) {
-		return 1 + (NSInteger)[self pendingKeys].count;
+		return 2 + (NSInteger)[self pendingKeys].count;
 	}
 	if ((NSUInteger)s <= self.m.sections.count) {
 		return (NSInteger)[self.m.sections[s - 1][@"knobs"] count];
@@ -1011,7 +1027,25 @@ enum { KS_ABOUT, KS_EDIT, KS_EXTRA, KS_N };
 			c.selectionStyle = UITableViewCellSelectionStyleNone;
 			return c;
 		}
-		NSString *eff = [self pendingKeys][ip.row - 1];
+		if (ip.row == 1) {
+			BOOL ok = NO;
+			c.textLabel.text = usb_link_text(&ok);
+			c.textLabel.textColor = ok ? [UIColor systemGreenColor] : [UIColor secondaryLabelColor];
+			c.selectionStyle = UITableViewCellSelectionStyleNone;
+			static NSTimer *usb_timer;
+			if (usb_timer == nil) {
+				__weak UITableView *wtv = tv;
+				usb_timer = [NSTimer scheduledTimerWithTimeInterval:3 repeats:YES block:^(NSTimer *t) {
+					UITableView *stv = wtv;
+					if (stv != nil && [stv numberOfSections] > 0 && [stv numberOfRowsInSection:0] > 1) {
+						[stv reloadRowsAtIndexPaths:@[ [NSIndexPath indexPathForRow:1 inSection:0] ]
+						    withRowAnimation:UITableViewRowAnimationNone];
+					}
+				}];
+			}
+			return c;
+		}
+		NSString *eff = [self pendingKeys][ip.row - 2];
 		NSOrderedSet *what = self.m.pending[eff];
 		NSDictionary *label = @{ @"respring": @"Respring now", @"render": @"Restart render server now",
 					 @"userspace": @"Userspace reboot now", @"reboot": @"Applies at next boot" };
@@ -1103,10 +1137,10 @@ enum { KS_ABOUT, KS_EDIT, KS_EXTRA, KS_N };
 {
 	[tv deselectRowAtIndexPath:ip animated:YES];
 	if (ip.section == 0) {
-		if (ip.row == 0) {
+		if (ip.row <= 1) {
 			return;
 		}
-		NSString *eff = [self pendingKeys][ip.row - 1];
+		NSString *eff = [self pendingKeys][ip.row - 2];
 		NSDictionary *cmds = @{ @"respring": @[ @"respring" ], @"render": @[ @"render" ], @"userspace": @[ @"userspace-reboot" ] };
 		NSArray *cmd = cmds[eff];
 		if (cmd == nil && [eff hasPrefix:@"daemon:"]) {
