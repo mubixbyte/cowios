@@ -563,7 +563,7 @@ tc_probe_alarm(const char *why)
 static void
 torch_thread(void *arg, wait_result_t wr __unused)
 {
-	uint32_t mode = 0;
+	uint32_t mode = 2;  /* CowiOS: torch on by default (the boot line has no room for sweettorch=2); sweettorch=0 turns it off */
 	PE_parse_boot_argn("sweettorch", &mode, sizeof(mode));
 	tc.max_ma = TORCH_MA_DEFAULT;
 	tc.max_s = TORCH_S_DEFAULT;
@@ -776,7 +776,7 @@ sysctl_sweet_torch_reinit SYSCTL_HANDLER_ARGS
 	if (value != 1) {
 		return EINVAL;
 	}
-	uint32_t mode = 0;
+	uint32_t mode = 2;  /* CowiOS: torch on by default (the boot line has no room for sweettorch=2); sweettorch=0 turns it off */
 	PE_parse_boot_argn("sweettorch", &mode, sizeof(mode));
 	if (!mode) {
 		return ENODEV;
@@ -811,7 +811,7 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_torch_alarm, CTLFLAG_RD | CTLFLAG_LOCKED, &tor
 void
 sweet_torch_init(void)
 {
-	uint32_t mode = 0;
+	uint32_t mode = 2;  /* CowiOS: torch on by default (the boot line has no room for sweettorch=2); sweettorch=0 turns it off */
 	PE_parse_boot_argn("sweettorch", &mode, sizeof(mode));
 	if (!mode) {
 		return;
