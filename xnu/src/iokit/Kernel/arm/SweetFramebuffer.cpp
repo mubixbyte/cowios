@@ -9567,8 +9567,30 @@ sweet_scan_first_reenter(void *arg)
 		 */
 		IOLog("SWEET SCANOUT: first-entry re-enter (CowiOS): scanout off/on once after the ABL-based entry\n");
 		sweet_scan_set(fb, false, "first-entry re-enter (off)");
+		IOLockLock(fb->fBlLock);
+		uint32_t target = fb->fBlWant;
+		IOLockUnlock(fb->fBlLock);
+		fb->blSet(0);           /* the panel is black anyway: start the fade from the bottom */
 		IOSleep(500);           /* a few frames the normal way (panel buffer) in between, as with the poke */
 		sweet_scan_set(fb, true, "first-entry re-enter (on)");  /* display off meanwhile: enters at the next wake */
+		IOSleep(120);           /* the first direct frames latch */
+		uint32_t last = 0;
+		for (uint32_t i = 1; i <= 20 && !fb->fPowerOff; i++) {
+			IOLockLock(fb->fBlLock);
+			uint32_t now = fb->fBlWant;
+			IOLockUnlock(fb->fBlLock);
+			if (i > 1 && now != last) {
+				break;          /* iOS set a new level meanwhile: keep it */
+			}
+			last = target * i * i / 400u;   /* ease-in: looks even to the eye */
+			last = last < SWEET_BL_MIN ? SWEET_BL_MIN : last;
+			fb->blSet(last);
+			IOLockLock(fb->fBlLock);
+			last = fb->fBlWant;
+			IOLockUnlock(fb->fBlLock);
+			IOSleep(25);
+		}
+		IOLog("SWEET SCANOUT: first-entry re-enter (CowiOS): faded in to level %#x\n", target);
 	}
 }
 
