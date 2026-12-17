@@ -21,7 +21,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 |---|---|---|---|---|---|---|---|
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | TEL-10/pi | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## todo (8)
+## todo (7)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -32,9 +32,8 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [KMV-12](KMV-12.md) | Final userland-to-kernel remnants: QSEE GK credential/FPC flags, front/UW IFE+IPE offload, and AppleH10CamIn research | unassigned | tier 3 of 4 | 3/5 (closes the last untracked userland->kernel remnants after KMV-01..10: removes stop-gap FPC files, offloads front/UW sensors onto HW ISP, and scopes the final mediaserverd camera swizzle layer) / 4/5 (Part A 2/5, Part B 3/5, Part C research 3/5 / impl 5/5) | light for Part A (Touch ID enrol/match check); medium for Part B (front/UW camera photo+video checks); none for Part C Phase 1 (desk research) | yes for Part A (owner OK before retiring files/launchd job or migrating `/var/local/tz/gk/handle-7e000001` if Touch ID re-enrol is needed); optional visual check for Part B; Phase 1 Go/No-Go sign-off for Part C | nothing (`KMV-02`, `KMV-06`, `MED-04d`, `MED-05` all done; Part A coordinates with `SYS-07`; Part C coordinates with `KMV-09` and `KMV-11`) |
 | [NET-01](NET-01.md) | NFC: tag reading and long writes | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | Owner taps an NFC tag (needs one). | nothing |
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
-| [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 
-## done (142)
+## done (143)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -145,6 +144,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-05](SYS-05.md) | Design: booting the kernel without the PC | unassigned | tier 3 of 4 | 4/5 / 4/5 | none | Owner decision required before ANY implementation (safety rule: boot images RAM-only). | nothing |
 | [SYS-06](SYS-06.md) | Give iOS all 8 GB of RAM | SYS-06/pi | tier 3 of 4 | 3/5 / 4/5 | heavy (boots) | no | nothing |
 | [SYS-11](SYS-11.md) | Build the kernel with __ARM_ARCH_8_2__ (LSE os_atomic, CASA ticket lock, UAO) | SYS-11/pi | tier 3 of 4 | 2/5 (XNU's own atomics on LSE instead of LL/SC on 8 cores; starvation-free read-modify-write) / 1/5 | light (one boot, smoke test, fpsbench A/B) | no | nothing |
+| [TEL-08](TEL-08.md) | Personal Hotspot | TEL-08/antigravity | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 | [DSP-11](DSP-11.md) | SweetControl UI toggles for Display Zoom canvas presets and DMA2 hardware rounded corners | DSP-11/mcp | tier 4 of 4 | 3/5 (on-device UI in SweetControl.app for DSP-09 Display Zoom 320/360/375/390 pt presets and DMA2 HW rounded corners) / 2/5 | light (deploy updated `SweetControl.app` + live toggle verification) | optional (eyeball check of SweetControl UI & switching presets on-device) | DSP-09 (merged `0ddcacd4`, `rdsp09a`) |
 | [GPU-15](GPU-15.md) | Owner decision on `GPU-03` `HM_PREFIX_CACHE` policy & residual `Measure` depth-clear store action | unassigned | tier 4 of 4 | 2/5 / 2/5 | light | yes (decision on `GPU-03` `HM_PREFIX_CACHE` stale-pixel / parallax policy) | GPU-14 |
 | [GPU-20](GPU-20.md) | Integer framebuffer fetch (Rive PLS) in GMEM with binning and memoryless scratch, gated on profiling | unassigned | tier 4 of 4 | 2/5 (only if Rive passes cost real frame time) / 3/5 | medium (Spotify/Rive profiling, then A/B runs of the GMEM path) | no | GPU-17 (step 4 measurements), GPU-14 (integer framebuffer fetch) |
