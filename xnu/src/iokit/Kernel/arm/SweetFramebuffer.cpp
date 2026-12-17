@@ -1141,6 +1141,7 @@ sweet_wk_forced(AppleCLCD *fb)
 }
 #define COW_BL_VISIBLE  0x20u		/* 1187: below this the panel looks black */
 static uint32_t cow_bl_last_good;
+static volatile uint32_t cow_bl_sets;   /* CowiOS: panel levels sent since boot (black-after-boot fix) */
 
 void
 AppleCLCD::sleepBlankSend(bool off)
@@ -1382,6 +1383,7 @@ AppleCLCD::blLoop(void *arg)
 			if (want >= COW_BL_VISIBLE) {
 				cow_bl_last_good = want;     /* 1187 */
 			}
+			__atomic_add_fetch(&cow_bl_sets, 1u, __ATOMIC_RELAXED);
 		} else if (++fb->fBlFails >= 3) {
 			IOLog("SWEET BL: three DSI commands without CMD_DMA_DONE: brightness off for this boot\n");
 		}
@@ -9548,7 +9550,15 @@ static void
 sweet_scan_first_reenter(void *arg)
 {
 	AppleCLCD *fb = (AppleCLCD *)arg;
-	IOSleep(1000);
+	/* after iOS's first panel brightness write (+2 s), at most 15 s after the entry */
+	uint32_t waited = 0;
+	while (waited < 15000 && __atomic_load_n(&cow_bl_sets, __ATOMIC_RELAXED) == 0) {
+		IOSleep(100);
+		waited += 100;
+	}
+	IOSleep(2000);
+	IOLog("SWEET SCANOUT: first-entry re-enter (CowiOS): %u ms to the first panel level, %u levels\n", waited,
+	    __atomic_load_n(&cow_bl_sets, __ATOMIC_RELAXED));
 	if (sweet_scan.on && !fb->fPowerOff) {
 		/*
 		 * Since the DSP-17/PWR-14 merge a bare sweet_scan_leave no longer brings the picture back (the panel stays
