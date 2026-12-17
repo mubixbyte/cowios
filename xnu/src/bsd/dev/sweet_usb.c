@@ -2233,6 +2233,29 @@ struct sync_args;
 extern int sync(proc_t p, struct sync_args *uap, int32_t *retval);
 extern kern_return_t thread_terminate(thread_t thread);
 
+/*
+ * CowiOS: kern.sweet_rtc = the PM8150 RTC in seconds (read-only; the RTC cannot be written).
+ * /var/local/bin/cowtime keeps the offset (true time - RTC) in /var/local/cowios/rtcoff once the clock is
+ * right (NTP, manual set) and sets the clock from RTC + offset at boot, so the time survives offline reboots.
+ */
+static int
+sysctl_sweet_rtc SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	extern int sweet_rtc_seconds(uint32_t *secs);   /* SweetPlatformExpert.cpp */
+	uint32_t rtc = 0;
+	if (req->newptr != USER_ADDR_NULL) {
+		return EPERM;
+	}
+	if (sweet_rtc_seconds(&rtc) != 0) {
+		return EIO;
+	}
+	unsigned int v = rtc;
+	return SYSCTL_OUT(req, &v, sizeof(v));
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_rtc, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_sweet_rtc, "IU",
+    "CowiOS: PM8150 RTC seconds (read-only)");
+
 /* SYS-12: bound SWEET CMD sync() so a wedged VFS/HFS lock can never deafen UDP 5141 */
 static int sweet_reboot_sync_ms = 5000;
 SYSCTL_INT(_kern, OID_AUTO, sweet_reboot_sync_ms, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_reboot_sync_ms, 0,
