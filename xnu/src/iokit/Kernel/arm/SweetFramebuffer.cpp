@@ -9550,8 +9550,15 @@ sweet_scan_first_reenter(void *arg)
 	AppleCLCD *fb = (AppleCLCD *)arg;
 	IOSleep(1000);
 	if (sweet_scan.on && !fb->fPowerOff) {
-		IOLog("SWEET SCANOUT: first-entry re-enter (CowiOS): leaving ABL-based direct geometry once\n");
-		sweet_scan_leave(fb, "first-entry re-enter");
+		/*
+		 * Since the DSP-17/PWR-14 merge a bare sweet_scan_leave no longer brings the picture back (the panel stays
+		 * black until two power presses); a full off/on of direct scanout does (p scanout 0, p scanout 1: tested on
+		 * the phone 2026-12-17). Same path as the poke, and only once per boot.
+		 */
+		IOLog("SWEET SCANOUT: first-entry re-enter (CowiOS): scanout off/on once after the ABL-based entry\n");
+		sweet_scan_set(fb, false, "first-entry re-enter (off)");
+		IOSleep(500);           /* a few frames the normal way (panel buffer) in between, as with the poke */
+		sweet_scan_set(fb, true, "first-entry re-enter (on)");  /* display off meanwhile: enters at the next wake */
 	}
 }
 
