@@ -1141,6 +1141,7 @@ sweet_wk_forced(AppleCLCD *fb)
 }
 #define COW_BL_VISIBLE  0x20u		/* 1187: below this the panel looks black */
 static uint32_t cow_bl_last_good;
+static volatile uint32_t cow_bl_fade = 256;   /* CowiOS: 0..256 factor on the panel level (boot fade-in) */
 static volatile uint32_t cow_bl_sets;   /* CowiOS: panel levels sent since boot (black-after-boot fix) */
 
 void
@@ -1367,10 +1368,16 @@ AppleCLCD::blLoop(void *arg)
 				IOLog("SWEET FB sleep-blank: wake level %#x (1187)\n", want);
 			}
 		}
-		if (fb->fSlpHave || want == fb->fBlHave || fb->fBlFails >= 3) {
+		uint32_t out = want;
+		uint32_t fade = __atomic_load_n(&cow_bl_fade, __ATOMIC_RELAXED);
+		if (fade < 256u) {
+			out = want * fade / 256u;       /* CowiOS boot fade-in */
+			out = out < SWEET_BL_MIN ? SWEET_BL_MIN : out;
+		}
+		if (fb->fSlpHave || out == fb->fBlHave || fb->fBlFails >= 3) {
 			continue;               /* 1186: blanked: the level is only stored */
 		}
-		uint8_t cmd[3] = { 0x51, (uint8_t)(want >> 8), (uint8_t)want };
+		uint8_t cmd[3] = { 0x51, (uint8_t)(out >> 8), (uint8_t)out };
 		bool ok = fb->dsiDcs(cmd, sizeof(cmd));
 		static uint32_t logs;
 		if (logs++ < 12 || !ok) {
@@ -1378,7 +1385,7 @@ AppleCLCD::blLoop(void *arg)
 			    dsi_rd(fb->fDsi, DSI_CTRL), dsi_rd(fb->fDsi, DSI_STATUS0));
 		}
 		if (ok) {
-			fb->fBlHave = want;
+			fb->fBlHave = out;
 			fb->fBlFails = 0;
 			if (want >= COW_BL_VISIBLE) {
 				cow_bl_last_good = want;     /* 1187 */
@@ -9567,30 +9574,20 @@ sweet_scan_first_reenter(void *arg)
 		 */
 		IOLog("SWEET SCANOUT: first-entry re-enter (CowiOS): scanout off/on once after the ABL-based entry\n");
 		sweet_scan_set(fb, false, "first-entry re-enter (off)");
-		IOLockLock(fb->fBlLock);
-		uint32_t target = fb->fBlWant;
-		IOLockUnlock(fb->fBlLock);
-		fb->blSet(0);           /* the panel is black anyway: start the fade from the bottom */
+		__atomic_store_n(&cow_bl_fade, 0u, __ATOMIC_RELAXED);     /* black anyway: fade from the bottom */
 		IOSleep(500);           /* a few frames the normal way (panel buffer) in between, as with the poke */
 		sweet_scan_set(fb, true, "first-entry re-enter (on)");  /* display off meanwhile: enters at the next wake */
 		IOSleep(120);           /* the first direct frames latch */
-		uint32_t last = 0;
-		for (uint32_t i = 1; i <= 20 && !fb->fPowerOff; i++) {
+		for (uint32_t i = 1; i <= 24; i++) {
+			__atomic_store_n(&cow_bl_fade, 256u * i * i / 576u, __ATOMIC_RELAXED);   /* ease-in, ~0.6 s */
 			IOLockLock(fb->fBlLock);
-			uint32_t now = fb->fBlWant;
-			IOLockUnlock(fb->fBlLock);
-			if (i > 1 && now != last) {
-				break;          /* iOS set a new level meanwhile: keep it */
-			}
-			last = target * i * i / 400u;   /* ease-in: looks even to the eye */
-			last = last < SWEET_BL_MIN ? SWEET_BL_MIN : last;
-			fb->blSet(last);
-			IOLockLock(fb->fBlLock);
-			last = fb->fBlWant;
+			fb->fBlReq = true;
+			IOLockWakeup(fb->fBlLock, &fb->fBlReq, false);
 			IOLockUnlock(fb->fBlLock);
 			IOSleep(25);
 		}
-		IOLog("SWEET SCANOUT: first-entry re-enter (CowiOS): faded in to level %#x\n", target);
+		__atomic_store_n(&cow_bl_fade, 256u, __ATOMIC_RELAXED);
+		IOLog("SWEET SCANOUT: first-entry re-enter (CowiOS): faded in\n");
 	}
 }
 
