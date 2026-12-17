@@ -817,6 +817,194 @@ lsc_row_at(const struct lsc_row *r, uint32_t x, int32_t g[3])
 	}
 }
 
+/*
+ * CowiOS (2026-12-17): the integer path's inner loop without the per-pixel calls: the cell unpacked in place, the
+ * lens shading skipped when it is off (its gains are 4096: R and B are v * 16, G the two greens * 8 exactly), the
+ * colour matrix in locals. Bit for bit what the loop it replaces gives (isp_fast 0: the old loop; cow/campf/bench.c).
+ */
+int isp_fast = 1;
+
+static void
+render_row_fast(const struct isp *isp, const uint8_t *top, size_t stride, uint32_t width, uint64_t at, uint64_t step, int r, int b,
+    const struct ipipe *q, const struct lsc_row *lr, bool lsc, uint8_t *rgb)
+{
+	const int64_t m00 = q->m[0][0], m01 = q->m[0][1], m02 = q->m[0][2], m10 = q->m[1][0], m11 = q->m[1][1], m12 = q->m[1][2],
+	    m20 = q->m[2][0], m21 = q->m[2][1], m22 = q->m[2][2];
+	const uint8_t *gamma = isp->gamma;
+	int ga = -1, gb = -1;
+	bool turned = isp->turned;
+
+	for (int j = 0; j < 4; j++) {
+		if (j != r && j != b) {
+			if (ga < 0) {
+				ga = j;
+			} else {
+				gb = j;
+			}
+		}
+	}
+	for (uint32_t x = 0; x < width; x++, at += step) {
+		uint32_t cx = (uint32_t)(at >> 16);
+		const uint8_t *g0 = top + (size_t)(cx >> 1) * 5, *g1 = g0 + stride;
+		unsigned o = (cx & 1) * 2, sh = o * 2;
+		int v[4];
+
+		v[0] = (g0[o] << 2 | (g0[4] >> sh & 3)) - 64;
+		v[1] = (g0[o + 1] << 2 | (g0[4] >> (sh + 2) & 3)) - 64;
+		v[2] = (g1[o] << 2 | (g1[4] >> sh & 3)) - 64;
+		v[3] = (g1[o + 1] << 2 | (g1[4] >> (sh + 2) & 3)) - 64;
+		v[0] = v[0] < 0 ? 0 : v[0];
+		v[1] = v[1] < 0 ? 0 : v[1];
+		v[2] = v[2] < 0 ? 0 : v[2];
+		v[3] = v[3] < 0 ? 0 : v[3];
+		int64_t R, G, B;
+		if (lsc) {
+			int32_t gn[3];
+
+			lsc_row_at(lr, cx, gn);
+			R = ((int64_t)v[r] * gn[0] + 128) >> 8;
+			G = ((int64_t)(v[ga] + v[gb]) * gn[1] + 256) >> 9;
+			B = ((int64_t)v[b] * gn[2] + 128) >> 8;
+		} else {
+			R = (int64_t)v[r] * 16;
+			G = (int64_t)(v[ga] + v[gb]) * 8;
+			B = (int64_t)v[b] * 16;
+		}
+		int64_t o0 = (m00 * R + m01 * G + m02 * B + (1 << 13)) >> 14;
+		int64_t o1 = (m10 * R + m11 * G + m12 * B + (1 << 13)) >> 14;
+		int64_t o2 = (m20 * R + m21 * G + m22 * B + (1 << 13)) >> 14;
+		uint8_t *px = rgb + 3 * (turned ? width - 1 - x : x);
+
+		px[0] = gamma[o0 < 0 ? 0 : o0 > 4095 ? 4095 : o0];
+		px[1] = gamma[o1 < 0 ? 0 : o1 > 4095 ? 4095 : o1];
+		px[2] = gamma[o2 < 0 ? 0 : o2 > 4095 ? 4095 : o2];
+	}
+}
+
+/*
+ * CowiOS (2026-12-17): the magnified picture (each pixel between the four cells around it: the binned and the video
+ * modes, and the zoom) in integers: the two cell rows unpacked once (R, the two greens' sum, B), the columns' cells
+ * and weights in 1/256ths, the lens shading by the row's integer gains, the colour matrix in 1/1024ths. It was the
+ * float code per pixel (4 cells unpacked each, about 1 s a 1080p frame on one core); within a step or so of it.
+ */
+#define ZROW_MAX 4096
+
+static void
+unpack_cells(const uint8_t *top, size_t stride, uint32_t from, uint32_t to, int r, int b, int ga, int gb, int32_t *R, int32_t *G2,
+    int32_t *B)
+{
+	for (uint32_t cx = from; cx <= to; cx++) {
+		const uint8_t *g0 = top + (size_t)(cx >> 1) * 5, *g1 = g0 + stride;
+		unsigned o = (cx & 1) * 2, sh = o * 2;
+		int v[4];
+
+		v[0] = (g0[o] << 2 | (g0[4] >> sh & 3)) - 64;
+		v[1] = (g0[o + 1] << 2 | (g0[4] >> (sh + 2) & 3)) - 64;
+		v[2] = (g1[o] << 2 | (g1[4] >> sh & 3)) - 64;
+		v[3] = (g1[o + 1] << 2 | (g1[4] >> (sh + 2) & 3)) - 64;
+		v[0] = v[0] < 0 ? 0 : v[0];
+		v[1] = v[1] < 0 ? 0 : v[1];
+		v[2] = v[2] < 0 ? 0 : v[2];
+		v[3] = v[3] < 0 ? 0 : v[3];
+		R[cx - from] = v[r];
+		G2[cx - from] = v[ga] + v[gb];
+		B[cx - from] = v[b];
+	}
+}
+
+static void
+render_zoom_fast(const struct isp *isp, const struct redwood_camera_frame *f, const uint8_t *raw, uint32_t width, uint32_t height,
+    uint32_t row, uint32_t x0, uint32_t y0, uint32_t cw, uint32_t ch, int r, int b, const struct pipe *p, uint8_t *rgb)
+{
+	uint32_t cells_w = f->width / 2, cells_h = f->height / 2;
+	int ga = -1, gb = -1;
+
+	for (int j = 0; j < 4; j++) {
+		if (j != r && j != b) {
+			if (ga < 0) {
+				ga = j;
+			} else {
+				gb = j;
+			}
+		}
+	}
+	float fy = y0 + (row + 0.5f) * ch / height - 0.5f, tyf;
+	uint32_t cy0 = fy < 0 ? 0 : (uint32_t)fy, cy1;
+
+	cy0 = cy0 > cells_h - 1 ? cells_h - 1 : cy0;
+	cy1 = cy0 + 1 > cells_h - 1 ? cells_h - 1 : cy0 + 1;
+	tyf = fy < (float)cy0 ? 0 : fy - cy0;
+	int32_t ty = (int32_t)(tyf * 4096 + 0.5f);
+	ty = ty > 4096 ? 4096 : ty;
+	float v_at = cells_h > 1 ? (float)cy0 / (cells_h - 1) : 0;
+	const uint8_t *t0 = raw + (size_t)cy0 * 2 * f->stride, *t1 = raw + (size_t)cy1 * 2 * f->stride;
+
+	/* the columns' cells: from the crop's first (less a half) to its last (and the one after) */
+	float fx_first = x0 + 0.5f * cw / width - 0.5f;
+	uint32_t from = fx_first < 0 ? 0 : (uint32_t)fx_first, to = x0 + cw + 1 > cells_w - 1 ? cells_w - 1 : x0 + cw + 1;
+
+	from = from > cells_w - 1 ? cells_w - 1 : from;
+	if (to - from + 1 > ZROW_MAX) {
+		to = from + ZROW_MAX - 1;
+	}
+	int32_t R0[ZROW_MAX], G0[ZROW_MAX], B0[ZROW_MAX], R1[ZROW_MAX], G1[ZROW_MAX], B1[ZROW_MAX];
+
+	unpack_cells(t0, f->stride, from, to, r, b, ga, gb, R0, G0, B0);
+	unpack_cells(t1, f->stride, from, to, r, b, ga, gb, R1, G1, B1);
+
+	struct ipipe q;
+	struct lsc_row lr;
+	bool lsc = isp->lsc.on;
+
+	ipipe_init(p, &q);
+	if (lsc) {
+		lsc_row_init(isp, v_at, cells_w, &lr);
+	}
+	const int64_t m00 = q.m[0][0], m01 = q.m[0][1], m02 = q.m[0][2], m10 = q.m[1][0], m11 = q.m[1][1], m12 = q.m[1][2],
+	    m20 = q.m[2][0], m21 = q.m[2][1], m22 = q.m[2][2];
+	const uint8_t *gamma = isp->gamma;
+	bool turned = isp->turned;
+	float xs = (float)cw / width;
+
+	for (uint32_t x = 0; x < width; x++) {
+		float fx = x0 + (x + 0.5f) * xs - 0.5f;
+		uint32_t cx0 = fx < 0 ? 0 : (uint32_t)fx, cx1;
+
+		cx0 = cx0 > cells_w - 1 ? cells_w - 1 : cx0;
+		cx1 = cx0 + 1 > cells_w - 1 ? cells_w - 1 : cx0 + 1;
+		int32_t tx = fx < (float)cx0 ? 0 : (int32_t)((fx - cx0) * 4096 + 0.5f);
+		tx = tx > 4096 ? 4096 : tx;
+		uint32_t a = cx0 < from ? 0 : cx0 - from > to - from ? to - from : cx0 - from;
+		uint32_t c = cx1 < from ? 0 : cx1 - from > to - from ? to - from : cx1 - from;
+		/* 1/2^24ths of a 10-bit step (the greens: their sum) */
+		int64_t Rt = (int64_t)(R0[a] * (4096 - tx) + R0[c] * tx) * (4096 - ty) + (int64_t)(R1[a] * (4096 - tx) + R1[c] * tx) * ty;
+		int64_t Gt = (int64_t)(G0[a] * (4096 - tx) + G0[c] * tx) * (4096 - ty) + (int64_t)(G1[a] * (4096 - tx) + G1[c] * tx) * ty;
+		int64_t Bt = (int64_t)(B0[a] * (4096 - tx) + B0[c] * tx) * (4096 - ty) + (int64_t)(B1[a] * (4096 - tx) + B1[c] * tx) * ty;
+		int64_t Rv, Gv, Bv;     /* 1/16ths of a step, as ipixel's */
+
+		if (lsc) {
+			int32_t gn[3];
+
+			lsc_row_at(&lr, cx0, gn);
+			Rv = (Rt * gn[0] + ((int64_t)1 << 31)) >> 32;
+			Gv = (Gt * gn[1] + ((int64_t)1 << 32)) >> 33;
+			Bv = (Bt * gn[2] + ((int64_t)1 << 31)) >> 32;
+		} else {
+			Rv = (Rt + (1 << 19)) >> 20;
+			Gv = (Gt + (1 << 20)) >> 21;
+			Bv = (Bt + (1 << 19)) >> 20;
+		}
+		int64_t o0 = (m00 * Rv + m01 * Gv + m02 * Bv + (1 << 13)) >> 14;
+		int64_t o1 = (m10 * Rv + m11 * Gv + m12 * Bv + (1 << 13)) >> 14;
+		int64_t o2 = (m20 * Rv + m21 * Gv + m22 * Bv + (1 << 13)) >> 14;
+		uint8_t *px = rgb + 3 * (turned ? width - 1 - x : x);
+
+		px[0] = gamma[o0 < 0 ? 0 : o0 > 4095 ? 4095 : o0];
+		px[1] = gamma[o1 < 0 ? 0 : o1 > 4095 ? 4095 : o1];
+		px[2] = gamma[o2 < 0 ? 0 : o2 > 4095 ? 4095 : o2];
+	}
+}
+
 /* one line of the picture as 8-bit R, G, B */
 static void
 render_line(const struct isp *isp, const struct redwood_camera_frame *f, const uint8_t *raw, uint32_t width, uint32_t height,
@@ -831,6 +1019,10 @@ render_line(const struct isp *isp, const struct redwood_camera_frame *f, const u
 	pipe_init(isp, &p);
 	if (isp->turned) {
 		row = height - 1 - row;         /* (and each line from its end, below) */
+	}
+	if (cw < width && ch < height && isp_fast && !isp->reference && cells_w <= ZROW_MAX) {
+		render_zoom_fast(isp, f, raw, width, height, row, x0, y0, cw, ch, r, b, &p, rgb);
+		return;
 	}
 	if (cw < width && ch < height) {
 		/*
@@ -885,6 +1077,10 @@ render_line(const struct isp *isp, const struct redwood_camera_frame *f, const u
 
 		ipipe_init(&p, &q);
 		lsc_row_init(isp, v_pos, cells_w, &lr);
+		if (isp_fast) {
+			render_row_fast(isp, top, f->stride, width, at, step, r, b, &q, &lr, isp->lsc.on, rgb);
+			return;
+		}
 		for (uint32_t x = 0; x < width; x++, at += step) {
 			uint32_t cx = (uint32_t)(at >> 16);
 			int v[4], g = 0;
