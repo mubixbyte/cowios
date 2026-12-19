@@ -1,3 +1,30 @@
+# CowiOS
+
+Настоящая iOS 16 на Google Pixel 5. Бесплатно и с открытым кодом.
+
+Сайт: https://cowios.dev · Форум: https://forum.cowios.dev · Поддержать: https://boosty.to/cowios
+
+**В этом репозитории только наш код.** Здесь нет ни одного файла Apple (iOS, прошивки, SDK), Google или
+Qualcomm. iOS вы скачиваете сами с серверов Apple, а прошивки берутся с вашего же телефона.
+
+- `cowios/apps/`: наши приложения и твики (мини-игра Moof, звонилка, часы, фонарик, «Об этом устройстве»,
+  пульт для ПК и другие).
+- Остальное: ядро XNU с драйверами для Pixel 5, загрузчик, сборка и документация. Это форк
+  [DenialOfGravity/ios-redfin](https://github.com/DenialOfGravity/ios-redfin), спасибо его авторам.
+  Наши изменения помечены в истории коммитов как `CowiOS`.
+
+Готовые сборки ядра и приложений будут в разделе Releases. Установщик скачает их сам.
+
+Лицензия: MIT, патчи XNU под APSL 2.0, чужие части под своими лицензиями. Подробно в [CREDITS.md](CREDITS.md).
+
+---
+
+**English.** CowiOS runs real iOS 16 on the Google Pixel 5. This repository holds only our own code: no Apple,
+Google or Qualcomm files. You download iOS from Apple yourself; device firmware comes from your own phone.
+Fork of DenialOfGravity/ios-redfin, thanks to its authors.
+
+---
+
 # ios-redfin
 
 **Apple's iOS 16 running on a Google Pixel 5.**

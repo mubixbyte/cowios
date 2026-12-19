@@ -1,0 +1,17 @@
+#!/bin/bash
+# CowiOS build shim: LLVM 21 text IR spells nocapture as captures(none); Ubuntu's llvm-as (18) only knows nocapture.
+# Same meaning. Rewrites .ll inputs into a temp copy, then runs the real llvm-as.
+args=(); tmps=()
+for a in "$@"; do
+	if [[ $a == *.ll && -f $a ]]; then
+		t=$(mktemp --suffix=.ll); sed 's/captures(none)/nocapture/g' "$a" > "$t"; args+=("$t"); tmps+=("$t")
+	else
+		args+=("$a")
+	fi
+done
+if [ ${#tmps[@]} -eq 0 ] && [[ " $* " != *" -o "* || -p /dev/stdin ]]; then
+	/usr/bin/llvm-as "$@" < <(sed 's/captures(none)/nocapture/g'); r=$?
+else
+	/usr/bin/llvm-as "${args[@]}"; r=$?
+fi
+rm -f "${tmps[@]}"; exit $r

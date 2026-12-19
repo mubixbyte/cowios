@@ -1,0 +1,9 @@
+#!/bin/bash
+# CowiOS build shim: clang 20 for everything (the iOS SDK's libc++ needs __builtin_clzg). The localbuild wrappers link
+# with "-fuse-ld=lld -B<xtool dir>/", which clang 20 rejects for Darwin: give it that ld64.lld by path instead.
+B=; for a in "$@"; do case $a in -B*) B=${a#-B};; esac; done
+args=()
+for a in "$@"; do
+	if [ "$a" = -fuse-ld=lld ]; then L="$B/ld64.lld"; [ -x "$L" ] || L=/usr/lib/llvm-18/bin/ld64.lld; args+=(-fuse-ld=lld "--ld-path=$L"); else args+=("$a"); fi
+done
+exec /usr/lib/llvm-20/bin/clang "${args[@]}"

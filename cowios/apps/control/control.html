@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CowiOS · Pixel 5</title>
+<style>
+:root { color-scheme:dark; font-family:system-ui,sans-serif; color:#eef2ff; background:#101214; }
+* { box-sizing:border-box; }
+body { margin:0 auto; padding:24px; width:min(100%,960px); }
+header { margin-bottom:20px; }
+h1 { font-size:1.5rem; margin:0; letter-spacing:-.04em; }
+main { display:grid; grid-template-columns:minmax(0,360px) minmax(240px,1fr); gap:24px; align-items:start; }
+#screen { display:block; width:100%; max-height:78vh; aspect-ratio:360/780; object-fit:fill; background:#000; border:1px solid #555d68; border-radius:14px; touch-action:none; user-select:none; -webkit-user-drag:none; }
+.phone { width:min(100%,360px,36vh); margin-inline:auto; }
+.controls { background:#191d23; border:1px solid #2d333b; padding:18px; border-radius:12px; }
+form { display:flex; flex-wrap:wrap; gap:8px; margin:.25rem 0 1rem; }
+input,button { padding:9px 12px; border:1px solid #555d68; border-radius:7px; font:inherit; }
+input { background:#101214; width:100%; }
+button { color:#102015; background:#94e0aa; cursor:pointer; font-weight:650; }
+#notice { color:#b8c3d1; min-height:3em; font-size:.88rem; overflow-wrap:anywhere; }
+dl { display:grid; grid-template-columns:1fr auto; gap:6px 12px; margin:0; }
+dt { color:#b8c3d1; }
+dd { margin:0; font-variant-numeric:tabular-nums; }
+@media (max-width:670px) { main { grid-template-columns:1fr; } body { padding:14px; } }
+</style>
+</head>
+<body>
+<header><h1>CowiOS · Pixel 5</h1></header>
+<main>
+  <div class="phone"><img id="screen" alt="Экран Pixel 5" draggable="false" tabindex="0"></div>
+  <section class="controls" aria-label="Управление">
+    <form id="open-app"><label for="bundle">Идентификатор приложения</label><input id="bundle" placeholder="com.apple.Preferences" autocapitalize="off" required><button>Открыть</button></form>
+    <button id="torch" type="button" disabled>Включить фонарик</button>
+    <p id="notice" role="status">Подключение к Pixel…</p>
+    <dl id="metrics"></dl>
+  </section>
+</main>
+<script nonce="__LOCAL_TOKEN__">
+const secret = "__LOCAL_TOKEN__";
+const screen = document.querySelector("#screen");
+const notice = document.querySelector("#notice");
+const metrics = document.querySelector("#metrics");
+const torch = document.querySelector("#torch");
+let torchLevel;
+function updateTorch(level) {
+  torchLevel = level;
+  torch.disabled = level === undefined;
+  torch.textContent = level > 0 ? "Выключить фонарик" : "Включить фонарик";
+}
+let lastFrame = null;
+let start = null;
+let pending = false;
+const headers = {"X-CowiOS-Token":secret};
+const labels = {panel_hz:"Частота панели, Гц",gpu_mhz:"Частота GPU, МГц",gpu_governor:"Режим GPU",scanout_queue:"Очередь дисплея",framehold:"Минимум CPU при отрисовке, %",surface_mode:"Режим буферов",torch:"Уровень фонарика, 0–1000"};
+async function request(path, options = {}) {
+  const response = await fetch(path, {...options, headers:{...headers,...options.headers}, cache:"no-store"});
+  if (!response.ok) throw Error((await response.json()).error || response.statusText);
+  return response;
+}
+async function poll() {
+  try {
+    const next = URL.createObjectURL(await (await request("/api/screen")).blob());
+    const previous = lastFrame;
+    screen.src = next;
+    lastFrame = next;
+    if (previous) URL.revokeObjectURL(previous);
+    if (!pending) notice.textContent = "Касание — клик. Свайп — перетаскивание.";
+  } catch (error) {
+    if (lastFrame) URL.revokeObjectURL(lastFrame);
+    lastFrame = null;
+    screen.removeAttribute("src");
+    notice.textContent = error.message;
+  } finally {
+    setTimeout(poll, 350);
+  }
+}
+async function updateMetrics() {
+  try {
+    const values = await (await request("/api/metrics")).json();
+    updateTorch(values.torch);
+    metrics.replaceChildren(...Object.entries(values).flatMap(([name,value]) => {
+      const dt = document.createElement("dt"), dd = document.createElement("dd");
+      dt.textContent = labels[name] || name;
+      dd.textContent = value;
+      return [dt,dd];
+    }));
+  } catch {
+    updateTorch(undefined);
+    metrics.replaceChildren();
+  } finally {
+    setTimeout(updateMetrics, 4500);
+  }
+}
+function point(event) {
+  const r = screen.getBoundingClientRect();
+  const coord = (v, extent, pixels) => Math.max(0, Math.min(pixels-1, Math.floor(v / extent * pixels)));
+  return [coord(event.clientX-r.left,r.width,1080),coord(event.clientY-r.top,r.height,2340)];
+}
+async function control(action, args) {
+  if (pending) return;
+  pending = true;
+  try {
+    const response = await request("/api/control", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({action,args})});
+    if (action === "torch") updateTorch((await response.json()).torch);
+    notice.textContent = "Команда отправлена.";
+  } catch (error) { notice.textContent = error.message; }
+  finally { pending = false; }
+}
+screen.addEventListener("pointerdown", event => {
+  if (!lastFrame || event.button !== 0 || start) return;
+  start = {point:point(event),time:performance.now(),pointer:event.pointerId};
+  screen.setPointerCapture(event.pointerId);
+});
+screen.addEventListener("pointerup", event => {
+  if (!start || start.pointer !== event.pointerId) return;
+  const p = start, end = point(event);
+  start = null;
+  const distance = Math.hypot(end[0]-p.point[0],end[1]-p.point[1]);
+  const ms = Math.round(Math.min(1500,Math.max(80,performance.now()-p.time)));
+  if (distance < 25) void control("tap", p.point);
+  else void control("swipe", [...p.point,...end,ms]);
+});
+screen.addEventListener("pointercancel", () => { start = null; });
+document.querySelector("#open-app").addEventListener("submit", event => {
+  event.preventDefault();
+  void control("open", [document.querySelector("#bundle").value.trim()]);
+});
+torch.addEventListener("click", () => {
+  if (torchLevel !== undefined) void control("torch", [torchLevel > 0 ? 0 : 300]);
+});
+poll();
+updateMetrics();
+</script>
+</body>
+</html>

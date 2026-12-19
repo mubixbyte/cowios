@@ -1,0 +1,85 @@
+diff --git a/phone/hmetal/bench/m2shim.m b/phone/hmetal/bench/m2shim.m
+index 72a64330..f32870e4 100644
+--- a/phone/hmetal/bench/m2shim.m
++++ b/phone/hmetal/bench/m2shim.m
+@@ -50,7 +50,9 @@
+ #ifndef SHIM_HOST_TEST     /* bench/m2shim_test.c includes this file for the choice's logic, without Objective-C */
+ #import <Foundation/Foundation.h>
+ #import <CoreFoundation/CoreFoundation.h>
++#import <Metal/Metal.h>
+ #import <objc/message.h>
++#import <objc/runtime.h>
+ #include <dispatch/dispatch.h>
+ #endif
+ #include <dlfcn.h>
+@@ -381,7 +383,10 @@ shim_tripped(bool bbd)
+ 		fclose(f);
+ 	}
+ 	for (int i = 0; i < count; i++) {
+-		if (!seen[i].clean && now - seen[i].t < TRIP_WINDOW) unclean++;
++		/* The wall clock can start in 1970 and jump when the RTC offset is applied.
++		 * A start in the future is outside the crash window. */
++		if (!seen[i].clean && seen[i].t >= 0 && seen[i].t <= now &&
++		    now - seen[i].t < TRIP_WINDOW) unclean++;
+ 	}
+ 	if (unclean >= TRIP_STARTS - 1) {
+ 		bool listed = false;
+@@ -643,6 +648,31 @@ shim_luma_watch(void)
+ 	dispatch_resume(timer);
+ }
+ 
++/* Turnip's NBCommandBuffer has no drawable API. Its completed handlers run
++ * after the backing IOSurface is ready, so the drawable can be presented
++ * without relying on a native Metal scheduling fence. */
++static void
++shim_present_drawable(id<MTLCommandBuffer> buffer, SEL selector, id<MTLDrawable> drawable)
++{
++	(void)selector;
++	[buffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
++		if (completed.status == MTLCommandBufferStatusCompleted) [drawable present];
++	}];
++}
++
++static void
++shim_install_drawable_presentation(void)
++{
++	static dispatch_once_t once;
++	dispatch_once(&once, ^{
++		Class buffer = objc_lookUpClass("NBCommandBuffer");
++		SEL selector = @selector(presentDrawable:);
++		if (buffer != Nil && class_getInstanceMethod(buffer, selector) == NULL && class_addMethod(buffer, selector, (IMP)shim_present_drawable, "v@:@")) {
++			shim_log("SweetMetal2: presentDrawable: on GPU completion");
++		}
++	});
++}
++
+ @interface _MTLDevice : NSObject
+ @end
+ 
+@@ -699,6 +729,7 @@ shim_luma_watch(void)
+ 		shim_shout("SweetMetal2 not loaded from %s: %s", real, dlerror() ?: "no class symbol");
+ 		return nil;
+ 	}
++	shim_install_drawable_presentation();
+ 	device = ((id (*)(id, SEL, mach_port_t))objc_msgSend)([cls alloc], @selector(initWithAcceleratorPort:), port);
+ 	shim_cs_check(cs0, real);
+ 	shim_log("SweetMetal2 (%s): device %s%s", why, device != nil ? "yes" : "nil",
+diff --git a/phone/hmetal/bench/m2shim_test.c b/phone/hmetal/bench/m2shim_test.c
+index 39a23fa2..a5221412 100644
+--- a/phone/hmetal/bench/m2shim_test.c
++++ b/phone/hmetal/bench/m2shim_test.c
+@@ -141,6 +141,14 @@ main(void)
+ 	snprintf(p, sizeof(p), "%shakios-metal-Old.starts", t_tmp);
+ 	{ FILE *f = fopen(p, "w"); for (int i = 0; i < 5; i++) fprintf(f, "%ld %d\n", (long)time(NULL), 7); fclose(f); }
+ 	CHECK(wants("Old", &why));
++	/* A reboot before clock calibration must not count starts from the future. */
++	snprintf(p, sizeof(p), "%shakios-metal-Reboot.starts", t_tmp);
++	{
++		FILE *f = fopen(p, "w");
++		for (int i = 0; i < 3; i++) fprintf(f, "%ld %d %s\n", (long)time(NULL) + 86400, 100 + i, g_key);
++		fclose(f);
++	}
++	CHECK(wants("Reboot", &why) && strcmp(why, "default") == 0);
+ 	/* three unclean starts: the third trips */
+ 	CHECK(wants("Weather", &why));
+ 	CHECK(wants("Weather", &why));    /* (same pid: the host test cannot fork cheaply; pids only matter for 'x') */

@@ -71,3 +71,9 @@ what you need to fetch yourself.
   - dropbear (MIT), toybox (0BSD) and dash (BSD)
 - **LZ4** (Yann Collet, <https://github.com/lz4/lz4>, BSD-2-Clause): `phone/tools/lz4/lz4.c`, `lz4.h` from v1.10.0,
   unchanged (licence in `phone/tools/lz4/LICENSE`); sweetmon's LZ4 frame writer sits on its block compressor.
+
+## CowiOS
+
+`cowios/apps/` and the commits by `CowiOS` on top of ios-redfin are the CowiOS project (https://cowios.dev),
+MIT like the rest of the repository; kernel changes under `xnu/` stay under the APSL 2.0. The boot screen, icon
+and Moof game art are CowiOS's own. Thanks to everyone listed above: CowiOS would not exist without you.

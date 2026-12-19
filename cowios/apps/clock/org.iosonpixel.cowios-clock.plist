@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.iosonpixel.cowios-clock</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/private/var/db/cowios-clock/cowios-clock</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>UserName</key>
+	<string>root</string>
+	<key>Nice</key>
+	<integer>-10</integer>
+	<key>StandardOutPath</key>
+	<string>/private/var/db/cowios-clock/boot.log</string>
+	<key>StandardErrorPath</key>
+	<string>/private/var/db/cowios-clock/boot.log</string>
+</dict>
+</plist>

@@ -1,0 +1,71 @@
+diff --git a/tools-claude/quickwins-launchd.py b/tools-claude/quickwins-launchd.py
+index ffbd250e..8c7ca7c3 100755
+--- a/tools-claude/quickwins-launchd.py
++++ b/tools-claude/quickwins-launchd.py
+@@ -1,7 +1,8 @@
+ #!/usr/bin/env python3
+ """Optional boot-time tweaks for the iOS root: launchd.plist jobs and one SpringBoard default.
+ 
+-  quickwins-launchd.py LAUNCHD.plist [--ca-timer] [--bk-nowatchdogs] [--no-fairplayd] [--revert]
++  quickwins-launchd.py LAUNCHD.plist [--ca-timer] [--bk-nowatchdogs] [--no-fairplayd]
++                       [--no-vmd-without-commcenter] [--revert]
+                        [--springboard-prefs PATH]
+ 
+ LAUNCHD.plist is /System/Library/xpc/launchd.plist of the root (the mounted image: "$M/System/Library/xpc/...";
+@@ -26,6 +27,9 @@ launchd.plist.before-quickwins (never overwritten, so it stays the original); --
+                      the job nothing answers FairPlay requests at all, so DRM'd apps (App Store purchases,
+                      Apple Music/TV downloads) cannot work. They did not work with the dead daemon either, but
+                      this needs the user's approval before use.
++  --no-vmd-without-commcenter
++                     removes Visual Voicemail only when the launchd cache has no CoreTelephony
++                     service. Without that service vmd repeatedly reconnects and burns CPU.
+ """
+ import os, plistlib, shutil, sys
+ 
+@@ -77,6 +81,19 @@ def no_fairplayd(plist):
+     return [f'removed {s}/{k}' for s, k in drop] or ['fairplayd.H2: not present (already removed)']
+ 
+ 
++def no_vmd_without_commcenter(plist):
++    label = 'com.apple.voicemail.vmd'
++    service = 'com.apple.commcenter.coretelephony.xpc'
++    jobs = list(jobs_of(plist))
++    if any(job.get('Label') == 'com.apple.CommCenter' or service in (job.get('MachServices') or {})
++           for _, _, job in jobs):
++        return ['Visual Voicemail: CoreTelephony is configured; kept']
++    drop = [(section, key) for section, key, job in jobs if job.get('Label') == label]
++    for section, key in drop:
++        del plist[section][key]
++    return [f'removed {section}/{key}' for section, key in drop] or ['Visual Voicemail: already absent']
++
++
+ def backup(path, absent_ok=False):
+     bak = path + SUFFIX
+     if os.path.exists(bak) or os.path.exists(path + ABSENT):
+@@ -112,7 +129,7 @@ def main(argv):
+         prefs = argv[i + 1] if i + 1 < len(argv) else None
+         args = [a for a in args if a != prefs]
+         flags.discard('--springboard-prefs')
+-    known = {'--ca-timer', '--bk-nowatchdogs', '--no-fairplayd', '--revert'}
++    known = {'--ca-timer', '--bk-nowatchdogs', '--no-fairplayd', '--no-vmd-without-commcenter', '--revert'}
+     if len(args) != 1 or flags - known or not flags or ('--revert' in flags and len(flags) > 1):
+         sys.exit(__doc__)
+     path = args[0]
+@@ -127,7 +144,7 @@ def main(argv):
+             restore(prefs)
+         return
+ 
+-    launchd_flags = flags & {'--ca-timer', '--no-fairplayd'}
++    launchd_flags = flags & {'--ca-timer', '--no-fairplayd', '--no-vmd-without-commcenter'}
+     if launchd_flags:
+         plist = load(path)
+         backup(path)
+@@ -136,6 +153,8 @@ def main(argv):
+             msgs += ca_timer(plist)
+         if '--no-fairplayd' in flags:
+             msgs += no_fairplayd(plist)
++        if '--no-vmd-without-commcenter' in flags:
++            msgs += no_vmd_without_commcenter(plist)
+         save(path, plist)
+         for m in msgs:
+             print(path + ':', m)
